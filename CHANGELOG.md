@@ -11,6 +11,11 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Prepare a read-only lookup for an existing operation allowance using trusted
+  identity inputs and a live attributed receipt. A match does not restore a
+  session or authorize execution; durable recovery and runtime admission remain
+  separate.
+
 - Prepare the capability selection for accepted Primitive 0.2.0. A compatible
   controller release and consumer adoption remain separate.
 

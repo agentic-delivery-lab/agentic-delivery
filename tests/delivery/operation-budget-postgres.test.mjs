@@ -113,6 +113,18 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
     }
     const spent = await store.initialize(scope,zero,oldFence);
     assert.equal(spent.model_turns,1);assert.equal(spent.validation_attempts,1);assert.equal(spent.controller_attempts,2);
+    const {operationId, ...recoveryScope} = scope;
+    const observed = await store.observeForRecovery(recoveryScope,oldFence);
+    assert.equal(observed.operation_id,operationId);
+    assert.equal(observed.model_turns,1);assert.equal(observed.validation_attempts,1);assert.equal(observed.controller_attempts,2);
+    for (const changed of [{repositoryId:'102'}, {issue:scope.issue+100}, {policySha256:'e'.repeat(64)},
+      {contextSha256:'e'.repeat(64)}, {runtimeSha256:'e'.repeat(64)}, {controllerCommit:'e'.repeat(40)}]) {
+      await assert.rejects(store.observeForRecovery({...recoveryScope,...changed},oldFence),/readmission/);
+    }
+    await assert.rejects(store.observeForRecovery(recoveryScope,{...oldFence,leaseToken:'321:2',workflowRunAttempt:2}),/readmission/);
+    await databaseQuery(`UPDATE public.webhook_controller_receipts SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE replay_key=$1`,[replayKey]);
+    await assert.rejects(store.observeForRecovery(recoveryScope,oldFence),/readmission/);
+    await databaseQuery(`UPDATE public.webhook_controller_receipts SET lease_expires_at=clock_timestamp()+interval '5 minutes' WHERE replay_key=$1`,[replayKey]);
 
     // Expire retention while the lease is still live: neither predicate alone suffices.
     await databaseQuery(`UPDATE public.webhook_controller_receipts
@@ -120,6 +132,7 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
       WHERE replay_key=$1`,[replayKey]);
     assert.equal((await store.reserve(scope,'model',key('expired-retention'),oldFence)).allowed,false);
     await assert.rejects(store.initialize(scope,zero,oldFence),/readmission/);
+    await assert.rejects(store.observeForRecovery(recoveryScope,oldFence),/readmission/);
     if (recovery === 'garbage-collect-and-recreate') {
       // Exercise the real bounded controller-receipt garbage collector, not a test DELETE.
       await receipts.ensureControllerReceipt(`budget-retention-trigger:${randomUUID()}`);
@@ -136,6 +149,8 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
     const restarted = new OperationBudgetStore({client});
     await assert.rejects(restarted.initialize({...scope,operationId:randomUUID()},zero,nextFence),/readmission/);
     const retained = await restarted.initialize(scope,zero,nextFence);
+    const recoveredObservation = await restarted.observeForRecovery(recoveryScope,nextFence);
+    assert.equal(recoveredObservation.operation_id,operationId);
     assert.equal(retained.operation_id,scope.operationId);
     for (const column of ['model_turns','validation_attempts','controller_attempts']) assert.equal(retained[column],spent[column]);
     assert.equal((await restarted.reserve(scope,'model',key('before-0'),nextFence)).allowed,false);
