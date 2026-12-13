@@ -5,7 +5,7 @@ import test from 'node:test';
 import { validateManifest, verifyAbsentHistory, recover } from '../../scripts/archive-issue-60-deliveries.mjs';
 import { NeonReplayStore } from '../../scripts/lib/neon-replay-store.mjs';
 
-const candidates = [{ delivery_guid: '12345678-1234-4234-8234-123456789012' }];
+const candidates = [{ delivery_guid: 'a2345678-1234-4234-8234-123456789012' }];
 const response = (items = [], next = null) => ({ ok: true, json: async () => items,
   headers: { get: () => next ? `<${next}>; rel="next"` : '' } });
 
@@ -19,12 +19,12 @@ test('history audit scans every page and refuses any available archive candidate
   const calls = [];
   const fetchImpl = async (url, options) => {
     calls.push({ url, options });
-    return calls.length === 1 ? response([{ guid: 'another-guid' }], 'https://api.github.com/app/hook/deliveries?cursor=next') : response();
+    return calls.length === 1 ? response([{ guid: 'b2345678-1234-4234-8234-123456789012' }], 'https://api.github.com/app/hook/deliveries?cursor=next') : response();
   };
   assert.equal((await verifyAbsentHistory(candidates, 'protected-jwt', fetchImpl)).pages, 2);
   assert.equal(calls[1].url, 'https://api.github.com/app/hook/deliveries?cursor=next');
   assert.equal(calls[0].options.headers.Authorization, 'Bearer protected-jwt');
-  await assert.rejects(verifyAbsentHistory(candidates, 'protected-jwt', async () => response([{ guid: candidates[0].delivery_guid }])), /available in fresh history/);
+  await assert.rejects(verifyAbsentHistory(candidates, 'protected-jwt', async () => response([{ guid: candidates[0].delivery_guid.toUpperCase() }])), /available in fresh history/);
 });
 
 test('history audit rejects untrusted pagination before forwarding the App credential', async () => {
@@ -47,6 +47,8 @@ test('history audit fails closed at the bounded page limit and on invalid API re
   assert.equal(calls, 20);
   await assert.rejects(verifyAbsentHistory(candidates, 'protected-jwt', async () => ({ ok: false })), /request failed/);
   await assert.rejects(verifyAbsentHistory(candidates, 'protected-jwt', async () => response({})), /history is invalid/);
+  await assert.rejects(verifyAbsentHistory(candidates, 'protected-jwt', async () => response([{ guid: 'damaged' }])), /history is invalid/);
+  await assert.rejects(verifyAbsentHistory(candidates, 'protected-jwt', async () => ({ ...response(), headers: new Headers({ link: 'broken; rel=next' }) })), /pagination is invalid/);
 });
 
 test('recovery is disabled unless an explicit mode and approved manifest are supplied', async () => {

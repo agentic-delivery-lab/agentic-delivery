@@ -227,7 +227,8 @@ The same reviewed-main operator workflow provides `reconciliation_followup`:
 - `inspect` reads archive count, guard enforcement, queue states, scan state and
   pending receipt identities in a read-only repeatable-read transaction.
 - `inspect_exhausted` reads up to ten exhausted records. It checks matching
-  observations and controller receipt links, then scans the complete GitHub
+  observations and controller receipt links, verifies the App installation,
+  then scans the complete GitHub
   history for matched records without a receipt. It reports aggregate counts
   and a snapshot digest without printing delivery IDs. Incomplete history or
   a candidate still present in GitHub stops the check. This observation does

@@ -195,10 +195,15 @@ test('exhausted inspection reads bounded state and emits only aggregate absence 
   };
   const observations = [[], [{ guid: '22345678-1234-4234-8234-123456789012' }]];
   const checked = [];
-  const report = await inspectExhaustedDeliveries(sql, { ...env, CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey },
+  const inspectionEnv = { ...env, CODEX_DELIVERY_APP_ID: '5011055', CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey };
+  const installation = { id: 163255060, app_id: 5011055, target_type: 'Organization',
+    target_id: 327861320, suspended_at: null };
+  const installationUrl = 'https://api.github.com/app/installations/163255060';
+  const report = await inspectExhaustedDeliveries(sql, inspectionEnv,
     async (url, options) => {
       assert.equal(options.redirect, 'error');
       assert.equal(options.method ?? 'GET', 'GET');
+      if (url === installationUrl) return new Response(JSON.stringify(installation));
       checked.push(url);
       const next = checked.length === 1 ? { link: '<https://api.github.com/app/hook/deliveries?cursor=next>; rel="next"' } : {};
       return new Response(JSON.stringify(observations.shift()), { headers: next });
@@ -210,8 +215,15 @@ test('exhausted inspection reads bounded state and emits only aggregate absence 
   assert.match(report.candidate_snapshot_sha256, /^[0-9a-f]{64}$/);
   assert.ok(!JSON.stringify(report).includes(guid));
   assert.ok(!JSON.stringify(report).includes(id));
-  await assert.rejects(inspectExhaustedDeliveries(sql, { ...env, CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey },
-    async () => new Response(JSON.stringify([{ guid }]))), /available in fresh history/);
+  await assert.rejects(inspectExhaustedDeliveries(sql, inspectionEnv,
+    async (url) => new Response(JSON.stringify(url === installationUrl ? installation : [{ guid }]))),
+  /available in fresh history/);
+  const wrongInstallationCalls = [];
+  await assert.rejects(inspectExhaustedDeliveries(sql, inspectionEnv, async (url) => {
+    wrongInstallationCalls.push(url);
+    return new Response(JSON.stringify({ ...installation, app_id: 123 }));
+  }), /installation could not be verified/);
+  assert.deepEqual(wrongInstallationCalls, [installationUrl]);
 });
 
 test('exhausted inspection holds on an incomplete local inventory before using GitHub', async () => {

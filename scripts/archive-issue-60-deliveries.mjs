@@ -26,7 +26,7 @@ export function validateManifest(text) {
 }
 
 export async function verifyAbsentHistory(rows, jwt, fetchImpl = fetch) {
-  const candidates = new Set(rows.map((row) => row.delivery_guid));
+  const candidates = new Set(rows.map((row) => row.delivery_guid.toLowerCase()));
   let route = '/app/hook/deliveries?per_page=100';
   for (let page = 1; page <= 20; page += 1) {
     const response = await fetchImpl(`https://api.github.com${route}`, {
@@ -36,19 +36,22 @@ export async function verifyAbsentHistory(rows, jwt, fetchImpl = fetch) {
     });
     if (!response.ok) throw new Error('The fresh delivery history request failed.');
     const deliveries = await response.json();
-    if (!Array.isArray(deliveries) || deliveries.some((item) => typeof item.guid !== 'string')) {
+    if (!Array.isArray(deliveries) || deliveries.some((item) => typeof item?.guid !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(item.guid))) {
       throw new Error('The fresh delivery history is invalid.');
     }
     // Only GUID membership is used; numeric delivery IDs never enter this operation.
-    if (deliveries.some((item) => candidates.has(item.guid))) {
+    if (deliveries.some((item) => candidates.has(item.guid.toLowerCase()))) {
       throw new Error('An archive candidate is available in fresh history.');
     }
-    const link = response.headers.get('link') ?? '';
-    const next = /<([^>]+)>;\s*rel="next"/.exec(link);
-    if (!next) {
-      if (link.includes('rel="next"')) throw new Error('The history pagination is invalid.');
-      return { pages: page, captured_at: new Date().toISOString() };
+    const link = (response.headers.get('link') ?? '').trim();
+    const relations = link ? link.split(/,\s*(?=<)/).map((part) =>
+      /^<([^<>]+)>;\s*rel="(next|prev|first|last)"$/.exec(part.trim())) : [];
+    if (relations.some((relation) => !relation)
+      || new Set(relations.map((relation) => relation[2])).size !== relations.length) {
+      throw new Error('The history pagination is invalid.');
     }
+    const next = relations.find((relation) => relation[2] === 'next');
+    if (!next) return { pages: page, captured_at: new Date().toISOString() };
     const url = new URL(next[1]);
     if (url.origin !== 'https://api.github.com' || url.pathname !== '/app/hook/deliveries'
       || url.username || url.password) throw new Error('The history pagination is invalid.');

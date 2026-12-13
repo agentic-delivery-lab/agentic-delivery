@@ -70,6 +70,27 @@ export async function inspectRecovery(sql) {
 }
 
 const EXHAUSTED_INSPECTION_LIMIT = 10;
+const RECOVERY_APP_ID = 5011055;
+const RECOVERY_ORGANIZATION_ID = 327861320;
+
+async function verifyRecoveryInstallation(env, jwt, fetchImpl) {
+  const installationId = env.CODEX_DELIVERY_APP_INSTALLATION_ID;
+  if (env.CODEX_DELIVERY_APP_ID !== String(RECOVERY_APP_ID) || installationId !== '163255060') {
+    throw new Error('The recovery App or installation is unexpected.');
+  }
+  const response = await fetchImpl(`https://api.github.com/app/installations/${installationId}`, {
+    headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2026-03-10' },
+    redirect: 'error',
+    signal: AbortSignal.timeout(15000),
+  });
+  const installation = response.ok ? await response.json() : null;
+  if (installation?.id !== Number(installationId) || installation.app_id !== RECOVERY_APP_ID
+    || installation.target_type !== 'Organization' || installation.target_id !== RECOVERY_ORGANIZATION_ID
+    || installation.suspended_at !== null) {
+    throw new Error('The recovery installation could not be verified.');
+  }
+}
 
 export async function inspectExhaustedDeliveries(sql, env, fetchImpl) {
   const [rows] = await sql.transaction([
@@ -95,6 +116,7 @@ export async function inspectExhaustedDeliveries(sql, env, fetchImpl) {
   if (!candidates.length) return summary;
 
   const jwt = createGithubAppJwt({ appId: env.CODEX_DELIVERY_APP_ID, privateKey: env.CODEX_DELIVERY_APP_PRIVATE_KEY });
+  await verifyRecoveryInstallation(env, jwt, fetchImpl);
   const history = await verifyAbsentHistory(candidates, jwt, boundedFetch({ fetchImpl }));
   return { ...summary, absent_from_history: candidates.length, history_pages: history.pages,
     history_captured_at: history.captured_at,
