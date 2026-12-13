@@ -57,7 +57,20 @@ test('isolated PostgreSQL proves atomic archive guards, preserved metadata and r
   const mismatchedManifest = `${literal(JSON.stringify(mismatchedRows))}::jsonb`;
   const mismatchedApply = `pg_temp.archive_issue_60_mismatched_attempts(${mismatchedManifest},
     '{"inspection_run":"fixture"}'::jsonb, '2026-10-06 04:39:05.528124+00')`;
-  const script = `BEGIN;
+  const script = `CREATE TEMP TABLE webhook_reconciler_state (fixture integer);
+CREATE TEMP TABLE webhook_reconciler_observations (fixture integer);
+CREATE TEMP TABLE webhook_redelivery_requests (fixture integer);
+CREATE TEMP TABLE webhook_controller_receipts (fixture integer);
+${mismatchedOperation.replaceAll('public.', 'pg_temp.')}
+DO $$ DECLARE rejected boolean := false; BEGIN
+  BEGIN PERFORM ${mismatchedApply};
+  EXCEPTION WHEN raise_exception THEN
+    rejected := SQLERRM = 'The archive transaction does not hold all required locks';
+  END;
+  IF NOT rejected THEN RAISE EXCEPTION 'Missing archive locks did not stop the transaction'; END IF;
+END $$;
+DISCARD TEMP;
+BEGIN;
 ${migrations.join('\n')}
 ${operation}
 INSERT INTO public.webhook_reconciler_state VALUES ('github-app-deliveries',

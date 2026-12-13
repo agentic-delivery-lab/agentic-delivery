@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { boundedFetch, followUp, inspectExhaustedDeliveries, inspectRecovery, prepareOneReplay, validateCanaryDelivery, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
+import { boundedFetch, followUp, inspectExhaustedDeliveries, inspectRecovery, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
 
 const guid = '12345678-1234-4234-8234-123456789012';
 const id = '3847041198202052608';
@@ -15,7 +15,7 @@ const delivery = { delivered_at: new Date(Date.now() - 60_000).toISOString(), gu
 const validate = (value, selectedRegistry = registry) => validateCanaryDelivery(value, { guid, deliveryId: id, registry: selectedRegistry, centralRepositoryId: env.GITHUB_REPOSITORY_ID });
 
 test('recovery identity requires main, native central repository ID and correct installation', () => {
-  for (const mode of ['inspect', 'inspect_exhausted', 'inspect_mismatched_attempts', 'scan', 'replay_one']) validateRecoveryContext(env, mode);
+  for (const mode of ['inspect', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one']) validateRecoveryContext(env, mode);
   for (const change of [{ GITHUB_REF: 'refs/heads/feature' }, { GITHUB_REPOSITORY_ID: '2' }, { CODEX_DELIVERY_APP_INSTALLATION_ID: '2' }]) {
     assert.throws(() => validateRecoveryContext({ ...env, ...change }, 'scan'));
   }
@@ -106,7 +106,10 @@ test('all secret-bearing follow-up modes are main-only, mutually exclusive and s
   assert.equal(job.concurrency.group, workflow.jobs['reconciliation-recovery'].concurrency.group);
   assert.equal(job['timeout-minutes'], 7, 'The validated delivery-age margin covers the job timeout.');
   assert.equal(workflow.on.workflow_dispatch.inputs.reconciliation_followup.default, 'disabled');
-  assert.ok(workflow.on.workflow_dispatch.inputs.reconciliation_followup.options.includes('inspect_mismatched_attempts'));
+  for (const mode of ['inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive']) {
+    assert.ok(workflow.on.workflow_dispatch.inputs.reconciliation_followup.options.includes(mode));
+  }
+  assert.equal(workflow.on.workflow_dispatch.inputs.recovery_archive_sha256.default, '');
   assert.equal(job.steps.filter((step) => step.env?.CODEX_DELIVERY_APP_PRIVATE_KEY).length, 1);
   assert.ok(job.steps.every((step) => !String(step.run).includes('codex-preflight')));
 });
@@ -324,4 +327,74 @@ test('mismatched attempts require exact reads and complete history under the ver
   await assert.rejects(run(absent, absent, [{ guid: guid.toUpperCase() }]), /available in fresh history/);
   await assert.rejects(run(absent, absent, [], { ...installation, suspended_at: '2026-12-01' }), /installation could not be verified/);
   assert.deepEqual(calls, [`${root}/app/installations/163255060`]);
+});
+
+test('two-record archive binds the reviewed digest and fresh absence before any write', async () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+  const selectedEnv = { ...env, CODEX_DELIVERY_APP_ID: '5011055', CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey };
+  const rows = [guid, '22345678-1234-4234-8234-123456789012'].map((delivery_guid, index) => ({
+    delivery_guid, stored_delivery_id: String(BigInt(id) + BigInt(index * 2)),
+    observed_delivery_id: String(BigInt(id) + BigInt(index * 2 + 1)), observation_installation_id: '163255060',
+    has_success: false, has_observation: true, has_receipt: false,
+  }));
+  const digest = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  const policy = { snapshotSha256: digest, inspectionRunId: '1234',
+    approvalUrl: 'https://github.com/agentic-delivery-lab/agentic-delivery/issues/60#issuecomment-1234' };
+  const timestamp = '2026-12-13 21:55:11.123456+00';
+  const transactions = [];
+  const sql = (strings, ...values) => ({ statement: strings.join('?'), values });
+  sql.query = (statement, values) => ({ statement, values });
+  let inventory = rows;
+  sql.transaction = async (queries, options) => {
+    transactions.push({ queries, options });
+    if (options.readOnly) return [inventory, [{ updated_at: timestamp }]];
+    return [[], [], [], [], [], [{ archived: 2 }]];
+  };
+  const calls = [];
+  let history = [];
+  const fetchImpl = async (url, options) => {
+    calls.push(url);
+    assert.equal(options.method ?? 'GET', 'GET');
+    assert.equal(options.redirect, 'error');
+    if (url.endsWith('/installations/163255060')) return Response.json({
+      id: 163255060, app_id: 5011055, target_type: 'Organization', target_id: 327861320, suspended_at: null,
+    });
+    if (url.endsWith('/deliveries?per_page=100')) return Response.json(history);
+    assert.match(url, /^https:\/\/api\.github\.com\/app\/hook\/deliveries\/[1-9][0-9]*$/);
+    return new Response(null, { status: 404 });
+  };
+  const input = { sql, env: selectedEnv, fetchImpl, digest, policy };
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true, policy: { ...policy, approvalUrl: null } }), /authorization/);
+  await assert.rejects(recoverMismatchedArchive({ ...input, digest: '0'.repeat(64), apply: true }), /reviewed policy/);
+  assert.equal(transactions.length, 0);
+  assert.equal(calls.length, 0);
+
+  inventory = [rows[0], { ...rows[1], has_receipt: true }];
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true }), /reviewed scope/);
+  assert.equal(calls.length, 0);
+  inventory = rows;
+  history = [{ guid }];
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true }), /available in fresh history/);
+  assert.ok(transactions.every(({ options }) => options.readOnly));
+
+  history = [];
+  const preview = await recoverMismatchedArchive({ ...input, apply: false });
+  assert.equal(preview.absence_snapshot_sha256, digest);
+  assert.equal(preview.archived, undefined);
+  assert.ok(transactions.every(({ options }) => options.readOnly));
+
+  const result = await recoverMismatchedArchive({ ...input, apply: true });
+  assert.equal(result.archived, 2);
+  assert.ok(!JSON.stringify(result).includes(guid));
+  const { queries, options } = transactions.at(-1);
+  assert.equal(options.isolationLevel, 'Serializable');
+  assert.match(queries[0].statement, /^SET LOCAL lock_timeout/);
+  assert.match(queries[1].statement, /^SET LOCAL statement_timeout/);
+  assert.match(queries[2].statement, /^LOCK TABLE.*ACCESS EXCLUSIVE MODE/s);
+  assert.match(queries[3].statement, /ALTER TABLE public.webhook_redelivery_archive/);
+  assert.match(queries[4].statement, /CREATE OR REPLACE FUNCTION pg_temp/);
+  assert.deepEqual(JSON.parse(queries[5].values[0]), rows);
+  assert.equal(JSON.parse(queries[5].values[1]).approval, policy.approvalUrl);
+  assert.equal(queries[5].values[2], timestamp);
 });

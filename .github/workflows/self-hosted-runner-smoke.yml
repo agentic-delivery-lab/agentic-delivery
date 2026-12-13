@@ -23,8 +23,13 @@ on:
       reconciliation_followup:
         description: Issue 60 follow-up (scan sends no replay; replay_one sends at most one)
         type: choice
-        options: [disabled, inspect, inspect_exhausted, inspect_mismatched_attempts, scan, replay_one]
+        options: [disabled, inspect, inspect_exhausted, inspect_mismatched_attempts, preview_mismatched_archive, apply_mismatched_archive, scan, replay_one]
         default: disabled
+
+      recovery_archive_sha256:
+        description: Exact snapshot SHA-256 for the separately approved two-record archive
+        type: string
+        default: ''
 
       recovery_delivery_guid:
         description: Exact approved canary GUID for replay_one
@@ -133,7 +138,7 @@ jobs:
       - name: Install recovery dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Inspect, scan without replays, or recover one canary
+      - name: Inspect, scan, or run the selected bounded recovery
         env:
           CODEX_DELIVERY_APP_ID: ${{ vars.CODEX_DELIVERY_APP_ID }}
           CODEX_DELIVERY_APP_INSTALLATION_ID: ${{ vars.CODEX_DELIVERY_APP_INSTALLATION_ID }}

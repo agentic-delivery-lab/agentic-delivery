@@ -75,5 +75,14 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'The reconciliation scan could not be restarted';
   END IF;
+  IF (SELECT count(*) FROM jsonb_to_recordset(manifest) AS m(delivery_guid text)
+    JOIN public.webhook_redelivery_requests q USING (delivery_guid)
+    JOIN public.webhook_redelivery_archive a USING (delivery_guid)
+    WHERE q.request_status = 'archived'
+      AND to_jsonb(q) - 'request_status' = a.queue_snapshot - 'request_status'
+      AND a.reason = 'history_unavailable_after_mismatched_attempts'
+      AND a.operator_evidence = evidence) <> 2 THEN
+    RAISE EXCEPTION 'The archive disposition read-back did not match';
+  END IF;
   RETURN archived;
 END $$;
