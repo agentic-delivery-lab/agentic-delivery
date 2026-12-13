@@ -165,6 +165,22 @@ INSERT INTO public.webhook_redelivery_requests
 INSERT INTO public.webhook_reconciler_observations
   SELECT delivery_guid, '2026-10-02', observed_delivery_id::bigint, false, 163255060
   FROM jsonb_to_recordset(${mismatchedManifest}) AS m(delivery_guid text, observed_delivery_id text);
+DO $$ DECLARE rejected boolean := false; BEGIN
+  BEGIN PERFORM ${mismatchedApply.replace('05.528124+00', '05.528123+00')};
+  EXCEPTION WHEN raise_exception THEN rejected := true; END;
+  IF NOT rejected OR (SELECT count(*) FROM public.webhook_redelivery_archive) <> 161
+  THEN RAISE EXCEPTION 'A changed checkpoint timestamp must roll back both archive candidates'; END IF;
+END $$;
+UPDATE public.webhook_reconciler_observations SET newest_delivery_id = newest_delivery_id + 1
+  WHERE delivery_guid = '${mismatchedRows[0].delivery_guid}';
+DO $$ DECLARE rejected boolean := false; BEGIN
+  BEGIN PERFORM ${mismatchedApply};
+  EXCEPTION WHEN raise_exception THEN rejected := true; END;
+  IF NOT rejected OR (SELECT count(*) FROM public.webhook_redelivery_archive) <> 161
+  THEN RAISE EXCEPTION 'A changed delivery ID must roll back both archive candidates'; END IF;
+END $$;
+UPDATE public.webhook_reconciler_observations SET newest_delivery_id = ${mismatchedRows[0].observed_delivery_id}
+  WHERE delivery_guid = '${mismatchedRows[0].delivery_guid}';
 UPDATE public.webhook_reconciler_observations SET has_success = true WHERE delivery_guid = '${mismatchedRows[0].delivery_guid}';
 DO $$ DECLARE rejected boolean := false; BEGIN
   BEGIN PERFORM ${mismatchedApply};
