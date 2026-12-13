@@ -190,7 +190,7 @@ test('exhausted inspection reads bounded state and emits only aggregate absence 
     assert.equal(queries.length, 1);
     assert.equal(options.readOnly, true);
     const candidate = { delivery_guid: guid, stored_delivery_id: id, observed_delivery_id: id,
-      observation_installation_id: env.CODEX_DELIVERY_APP_INSTALLATION_ID, has_success: false, has_receipt: false };
+      observation_installation_id: env.CODEX_DELIVERY_APP_INSTALLATION_ID, has_success: false, has_observation: true, has_receipt: false };
     return [[candidate, { ...candidate, has_receipt: true }, { ...candidate, observed_delivery_id: '42' }]];
   };
   const observations = [[], [{ guid: '22345678-1234-4234-8234-123456789012' }]];
@@ -212,6 +212,7 @@ test('exhausted inspection reads bounded state and emits only aggregate absence 
   assert.equal(report.exhausted, 3);
   assert.equal(report.with_receipt, 1);
   assert.equal(report.absent_from_history, 1);
+  assert.deepEqual(report.observation_gaps, { with_controller_receipt: 1, different_observation_delivery_id: 1 });
   assert.match(report.candidate_snapshot_sha256, /^[0-9a-f]{64}$/);
   assert.ok(!JSON.stringify(report).includes(guid));
   assert.ok(!JSON.stringify(report).includes(id));
@@ -231,4 +232,32 @@ test('exhausted inspection holds on an incomplete local inventory before using G
   sql.transaction = async () => [Array(11).fill({})];
   await assert.rejects(inspectExhaustedDeliveries(sql, env,
     async () => assert.fail('Out-of-bound inventory must not call GitHub.')), /exceeds the inspection bound/);
+});
+
+test('exhausted inspection explains unmatched records without querying GitHub', async () => {
+  const clean = { delivery_guid: guid, stored_delivery_id: id, observed_delivery_id: id,
+    observation_installation_id: env.CODEX_DELIVERY_APP_INSTALLATION_ID, has_success: false,
+    has_observation: true, has_receipt: false };
+  const rows = [
+    { ...clean, has_observation: false },
+    { ...clean, has_success: true },
+    { ...clean, has_success: null },
+    { ...clean, observation_installation_id: null },
+    { ...clean, observation_installation_id: '42' },
+    { ...clean, stored_delivery_id: 'invalid' },
+    { ...clean, observed_delivery_id: null },
+    { ...clean, observed_delivery_id: '42' },
+  ];
+  const sql = () => ({});
+  sql.transaction = async () => [rows];
+  const report = await inspectExhaustedDeliveries(sql, env,
+    async () => assert.fail('Unmatched records must not reach GitHub history.'));
+  assert.deepEqual(report, {
+    exhausted: 8, with_receipt: 0, matched_without_receipt: 0,
+    observation_gaps: {
+      missing_observation: 1, successful_observation: 1, unknown_observation_outcome: 1,
+      missing_observation_installation: 1, different_observation_installation: 1,
+      invalid_queue_identity: 1, invalid_observation_delivery_id: 1, different_observation_delivery_id: 1,
+    },
+  });
 });

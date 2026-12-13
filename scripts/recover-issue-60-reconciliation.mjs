@@ -92,11 +92,27 @@ async function verifyRecoveryInstallation(env, jwt, fetchImpl) {
   }
 }
 
+function exhaustedObservationGap(row, installationId) {
+  if (row.has_receipt === true) return 'with_controller_receipt';
+  if (row.has_receipt !== false) return 'unknown_controller_receipt';
+  if (row.has_observation !== true) return 'missing_observation';
+  if (row.has_success === true) return 'successful_observation';
+  if (row.has_success !== false) return 'unknown_observation_outcome';
+  if (row.observation_installation_id == null) return 'missing_observation_installation';
+  if (row.observation_installation_id !== installationId) return 'different_observation_installation';
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(row.delivery_guid ?? '')
+    || !/^[1-9][0-9]*$/.test(row.stored_delivery_id ?? '')) return 'invalid_queue_identity';
+  if (!/^[1-9][0-9]*$/.test(row.observed_delivery_id ?? '')) return 'invalid_observation_delivery_id';
+  if (row.observed_delivery_id !== row.stored_delivery_id) return 'different_observation_delivery_id';
+  return null;
+}
+
 export async function inspectExhaustedDeliveries(sql, env, fetchImpl) {
   const [rows] = await sql.transaction([
     sql`SELECT q.delivery_guid, q.github_delivery_id::text AS stored_delivery_id,
       o.newest_delivery_id::text AS observed_delivery_id,
       o.installation_id::text AS observation_installation_id, o.has_success,
+      o.delivery_guid IS NOT NULL AS has_observation,
       EXISTS (SELECT 1 FROM public.webhook_controller_receipts c
         WHERE split_part(c.replay_key, ':', 2) = q.delivery_guid) AS has_receipt
       FROM public.webhook_redelivery_requests q
@@ -106,13 +122,15 @@ export async function inspectExhaustedDeliveries(sql, env, fetchImpl) {
   ], { readOnly: true, isolationLevel: 'RepeatableRead', fetchOptions: { signal: AbortSignal.timeout(30000) } });
   if (rows.length > EXHAUSTED_INSPECTION_LIMIT) throw new Error('The exhausted delivery inventory exceeds the inspection bound.');
 
-  const candidates = rows.filter((row) => row.has_receipt === false && row.has_success === false
-    && row.observation_installation_id === env.CODEX_DELIVERY_APP_INSTALLATION_ID
-    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(row.delivery_guid ?? '')
-    && /^[1-9][0-9]*$/.test(row.stored_delivery_id ?? '')
-    && row.observed_delivery_id === row.stored_delivery_id);
-  const summary = { exhausted: rows.length, with_receipt: rows.filter((row) => row.has_receipt).length,
-    matched_without_receipt: candidates.length };
+  const candidates = [];
+  const observationGaps = {};
+  for (const row of rows) {
+    const gap = exhaustedObservationGap(row, env.CODEX_DELIVERY_APP_INSTALLATION_ID);
+    if (gap) observationGaps[gap] = (observationGaps[gap] ?? 0) + 1;
+    else candidates.push(row);
+  }
+  const summary = { exhausted: rows.length, with_receipt: observationGaps.with_controller_receipt ?? 0,
+    matched_without_receipt: candidates.length, observation_gaps: observationGaps };
   if (!candidates.length) return summary;
 
   const jwt = createGithubAppJwt({ appId: env.CODEX_DELIVERY_APP_ID, privateKey: env.CODEX_DELIVERY_APP_PRIVATE_KEY });
