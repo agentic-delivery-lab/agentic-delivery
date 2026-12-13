@@ -48,6 +48,15 @@ test('isolated PostgreSQL proves atomic archive guards, preserved metadata and r
   const replaySql = await readFile(new URL('scripts/issue-60-prepare-one-replay.sql', root), 'utf8');
   const prepare = (runId, exactId = '3847041198202052608') => bind({ statement: replaySql.trim().replace(/;$/, ''),
     values: [`163255060:${firstGuid}`, firstGuid, exactId, runId, JSON.stringify({ operator: 'fixture', delivery_id: exactId })] });
+  const mismatchedMigration = await readFile(new URL('api/github/migrations/0010-archive-unavailable-mismatched-attempts.sql', root), 'utf8');
+  const mismatchedOperation = await readFile(new URL('scripts/issue-60-archive-mismatched-attempts.sql', root), 'utf8');
+  const mismatchedRows = rows.slice(-2).map((row, index) => ({ ...row,
+    delivery_guid: `10000000-0000-4000-8000-00000000000${index + 1}`,
+    observed_delivery_id: String(BigInt(row.stored_delivery_id) + 10n),
+  }));
+  const mismatchedManifest = `${literal(JSON.stringify(mismatchedRows))}::jsonb`;
+  const mismatchedApply = `pg_temp.archive_issue_60_mismatched_attempts(${mismatchedManifest},
+    '{"inspection_run":"fixture"}'::jsonb, '2026-10-06 04:39:05.528124+00')`;
   const script = `BEGIN;
 ${migrations.join('\n')}
 ${operation}
@@ -143,6 +152,53 @@ ${prepare('904')};
 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM public.webhook_redelivery_requests WHERE delivery_guid = '${firstGuid}' AND request_status = 'archived' AND attempt_count = 8)
   OR (SELECT count(*) FROM public.webhook_reconciliation_recoveries) <> 1
   THEN RAISE EXCEPTION 'Running receipts and archived queues must not be requeued'; END IF; END $$;
+${mismatchedMigration}
+${mismatchedOperation}
+LOCK TABLE public.webhook_reconciler_state, public.webhook_reconciler_observations,
+  public.webhook_redelivery_requests, public.webhook_controller_receipts IN ACCESS EXCLUSIVE MODE;
+UPDATE public.webhook_reconciler_state
+  SET scan_cursor = 'mismatched-cursor', scan_high_water_at = '2026-10-06',
+    scan_high_water_delivery_id = 3845978218578313500, updated_at = '2026-10-06 04:39:05.528124+00';
+INSERT INTO public.webhook_redelivery_requests
+  SELECT delivery_guid, '2026-10-05', 'exhausted', stored_delivery_id::bigint, 8, '2026-10-05'
+  FROM jsonb_to_recordset(${mismatchedManifest}) AS m(delivery_guid text, stored_delivery_id text);
+INSERT INTO public.webhook_reconciler_observations
+  SELECT delivery_guid, '2026-10-02', observed_delivery_id::bigint, false, 163255060
+  FROM jsonb_to_recordset(${mismatchedManifest}) AS m(delivery_guid text, observed_delivery_id text);
+UPDATE public.webhook_reconciler_observations SET has_success = true WHERE delivery_guid = '${mismatchedRows[0].delivery_guid}';
+DO $$ DECLARE rejected boolean := false; BEGIN
+  BEGIN PERFORM ${mismatchedApply};
+  EXCEPTION WHEN raise_exception THEN rejected := true; END;
+  IF NOT rejected OR (SELECT count(*) FROM public.webhook_redelivery_archive) <> 161
+    OR NOT EXISTS (SELECT 1 FROM public.webhook_reconciler_state WHERE scan_cursor = 'mismatched-cursor')
+  THEN RAISE EXCEPTION 'A successful observation must roll back both archive candidates'; END IF;
+END $$;
+UPDATE public.webhook_reconciler_observations SET has_success = false WHERE delivery_guid = '${mismatchedRows[0].delivery_guid}';
+INSERT INTO public.webhook_controller_receipts(replay_key, expires_at)
+  VALUES ('163255060:${mismatchedRows[1].delivery_guid}', clock_timestamp() + interval '1 day');
+DO $$ DECLARE rejected boolean := false; BEGIN
+  BEGIN PERFORM ${mismatchedApply};
+  EXCEPTION WHEN raise_exception THEN rejected := true; END;
+  IF NOT rejected OR (SELECT count(*) FROM public.webhook_redelivery_archive) <> 161
+  THEN RAISE EXCEPTION 'A new receipt must roll back both archive candidates'; END IF;
+END $$;
+DELETE FROM public.webhook_controller_receipts WHERE replay_key = '163255060:${mismatchedRows[1].delivery_guid}';
+DO $$ BEGIN
+  IF ${mismatchedApply} <> 2 THEN RAISE EXCEPTION 'Exactly two records must be archived'; END IF;
+  IF (SELECT count(*) FROM public.webhook_redelivery_archive WHERE reason = 'history_unavailable_after_id_precision_failure') <> 161
+    OR (SELECT count(*) FROM public.webhook_redelivery_archive WHERE reason = 'history_unavailable_after_mismatched_attempts') <> 2
+    OR NOT EXISTS (SELECT 1 FROM public.webhook_redelivery_archive
+      WHERE delivery_guid = '${mismatchedRows[0].delivery_guid}'
+        AND queue_snapshot->>'github_delivery_id' = '${mismatchedRows[0].stored_delivery_id}'
+        AND observation_snapshot->>'newest_delivery_id' = '${mismatchedRows[0].observed_delivery_id}'
+        AND scan_snapshot->>'scan_cursor' = 'mismatched-cursor'
+        AND operator_evidence->>'inspection_run' = 'fixture')
+    OR (SELECT count(*) FROM public.webhook_redelivery_requests
+      WHERE delivery_guid LIKE '10000000-%' AND request_status = 'archived' AND attempt_count = 8) <> 2
+    OR NOT EXISTS (SELECT 1 FROM public.webhook_reconciler_state
+      WHERE scan_cursor IS NULL AND checkpoint_at = '2026-10-01' AND checkpoint_delivery_id = 3845978218578313000)
+  THEN RAISE EXCEPTION 'The bounded archive must preserve evidence, attempt counts and the completed checkpoint'; END IF;
+END $$;
 ROLLBACK;
 `;
   const directory = await mkdtemp(path.join(os.tmpdir(), 'issue-60-postgres-'));
