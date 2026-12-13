@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 
 import { collectGithubAppCoverage } from '../../scripts/lib/github-app-coverage.mjs';
+import { FIELD_CANARY_TARGETS } from '../../scripts/lib/issue-field-canary.mjs';
 import { parseRepositoryYaml } from '../../scripts/lib/yaml.mjs';
 
 const sourceCommit = 'a'.repeat(40);
@@ -43,7 +44,32 @@ function repository(id) {
   return { id, full_name: `agentic-delivery-lab/${name}`, owner: { id: 327861320, login: 'agentic-delivery-lab' } };
 }
 
-function harness({ change = (_request, data) => data, fail = () => false } = {}) {
+const fieldPermissions = { metadata: 'read', issues: 'read', issue_fields: 'read', issue_types: 'read' };
+const fixtureBindings = { fields: {
+  lifecycle_stage: { id: 'restricted-stage-id', options: { intake: 'restricted-intake-id', discovery: 'restricted-discovery-id' } },
+  readiness: { id: 'restricted-readiness-id', options: { 'not-ready': 'restricted-not-ready-id' } },
+} };
+
+function fieldResponse(target) {
+  const fields = [
+    { id: 'restricted-stage-id', name: 'Lifecycle Stage', options: [
+      { id: 'restricted-intake-id', name: 'Intake' }, { id: 'restricted-discovery-id', name: 'Discovery' },
+    ] },
+    { id: 'restricted-readiness-id', name: 'Delivery Readiness', options: [
+      { id: 'restricted-not-ready-id', name: 'Not ready' },
+    ] },
+  ].map(field => ({ ...field, dataType: 'SINGLE_SELECT', visibility: 'ORG_ONLY' }));
+  const pins = fields.map(({ id }) => ({ id }));
+  const connection = nodes => ({ pageInfo: { hasNextPage: false }, nodes });
+  return { data: {
+    repository: { databaseId: Number(target.repositoryId), nameWithOwner: target.repository,
+      issue: { id: target.issueId, number: target.issueNumber, state: 'CLOSED', issueType: null, issueFieldValues: connection([]) } },
+    organization: { databaseId: 327861320, issueFields: connection(fields), pinnedIssueFields: connection(pins),
+      issueTypes: connection(Array.from({ length: 9 }, () => ({ isEnabled: true, pinnedFields: pins }))) },
+  } };
+}
+
+function harness({ fieldMode = false, change = (_request, data) => data, fail = () => false } = {}) {
   const calls = [];
   const fetchImpl = async (url, options) => {
     const route = url.replace('https://api.github.com', '');
@@ -54,15 +80,23 @@ function harness({ change = (_request, data) => data, fail = () => false } = {})
     if (options.method === 'GET' && route === '/app/installations/163255060') data = installation();
     else if (options.method === 'GET' && /^\/repos\/agentic-delivery-lab\/[^/]+\/installation$/.test(route)) data = installation();
     else if (options.method === 'POST' && route === '/app/installations/163255060/access_tokens') {
-      assert.deepEqual(request.body.permissions, { metadata: 'read' });
+      assert.deepEqual(request.body.permissions, fieldMode ? fieldPermissions : { metadata: 'read' });
       assert.equal(request.body.repository_ids.length, 1);
       assert.equal(Number.isSafeInteger(request.body.repository_ids[0]), true, 'official API requires integer repository IDs');
       const id = request.body.repository_ids[0];
       assert.equal(targets.some(([expected]) => expected === id), true);
-      data = { token: `fixture-token-${id}`, expires_at: new Date(observedNow + 3600000).toISOString(), permissions: { metadata: 'read' }, repositories: [repository(id)] };
+      data = { token: `fixture-token-${id}`, expires_at: new Date(observedNow + 3600000).toISOString(), permissions: request.body.permissions, repositories: [repository(id)] };
     } else if (options.method === 'GET' && route === '/installation/repositories?per_page=2') {
       const id = Number(options.headers.Authorization.match(/fixture-token-(\d+)$/)?.[1]);
       data = { total_count: 1, repositories: [repository(id)] };
+    } else if (options.method === 'POST' && route === '/graphql' && fieldMode) {
+      const id = options.headers.Authorization.match(/fixture-token-(\d+)$/)?.[1];
+      const selected = FIELD_CANARY_TARGETS.find(target => target.repositoryId === id);
+      assert.ok(selected);
+      assert.deepEqual(request.body.variables, { owner: 'agentic-delivery-lab', name: selected.repository.split('/')[1], number: selected.issueNumber });
+      assert.match(request.body.query.trim(), /^query AppCanaryCatalog/);
+      assert.doesNotMatch(request.body.query, /mutation|\bbody\b|\btitle\b/);
+      data = fieldResponse(selected);
     } else if (options.method === 'DELETE' && route === '/installation/token') return new Response(null, { status: 204 });
     else throw new Error(`Unexpected audit request ${options.method} ${route}`);
     const changed = change(request, data);
@@ -70,7 +104,8 @@ function harness({ change = (_request, data) => data, fail = () => false } = {})
     return new Response(JSON.stringify(changed), { status: request.method === 'POST' ? 201 : 200 });
   };
   const collect = overrides => collectGithubAppCoverage({
-    env: environment(), fetchImpl, now: () => observedNow, monotonic: () => 0,
+    env: environment(fieldMode ? { APP_COVERAGE_FIELD_CANARIES: 'true', ISSUE_FIELD_BINDINGS_JSON: JSON.stringify(fixtureBindings) } : {}),
+    fetchImpl, now: () => observedNow, monotonic: () => 0,
     getSourceCommit: async () => sourceCommit, ...overrides,
   });
   return { calls, collect };
@@ -264,8 +299,60 @@ test('owner audit workflow binds the native actor, rerun actor and immutable sou
   const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'));
   assert.equal(checkout.with.ref, '${{ github.sha }}');
   assert.equal(checkout.with['persist-credentials'], false);
-  assert.equal(job.steps.filter(step => /CODEX_DELIVERY_APP_PRIVATE_KEY/.test(JSON.stringify(step))).length, 1);
+  const auditSteps = job.steps.filter(step => /CODEX_DELIVERY_APP_PRIVATE_KEY/.test(JSON.stringify(step)));
+  assert.equal(auditSteps.length, 2);
+  assert.match(auditSteps[0].if, /! inputs\.field_canaries/);
+  assert.match(auditSteps[1].if, /inputs\.field_canaries/);
+  assert.equal(workflow.on.workflow_dispatch.inputs.field_canaries.default, false);
+  assert.equal(auditSteps[0].env.ISSUE_FIELD_BINDINGS_JSON, undefined);
+  assert.equal(auditSteps[1].env.ISSUE_FIELD_BINDINGS_JSON, '${{ secrets.ISSUE_FIELD_BINDINGS_JSON }}');
   assert.equal(job.steps.at(-1).run, 'node scripts/collect-github-inventory.mjs --app-coverage');
   assert.equal(job.steps.at(-1).env.APP_COVERAGE_SOURCE_COMMIT, '${{ inputs.source_commit }}');
   assert.equal(/secrets:\s*inherit|codex-preflight|codex-delivery\.mjs/.test(source), false);
+});
+
+test('field audit binds the exact closed canaries, requests read permissions only and revokes both tokens', async () => {
+  const { calls, collect } = harness({ fieldMode: true });
+  const result = await collect();
+  assert.equal(result.status, 'observed');
+  assert.equal(result.fieldCanariesVerified, true);
+  assert.equal(result.currentFactorySetCoverageVerified, false);
+  assert.equal(result.installationTokenCleanupConfirmed, true);
+  assert.equal(result.runtimeAdmissionAuthorized, false);
+  assert.deepEqual(result.repositories.map((row) => row.fieldCanary.issueNumber), [62, 11]);
+  assert.ok(result.repositories.every((row) => row.fieldCanary.fieldValues === 0 && row.installationTokenRevoked));
+  assert.equal(calls.filter(({ route }) => route === '/graphql').length, 2);
+  assert.equal(calls.filter(({ method }) => method === 'DELETE').length, 2);
+  assert.doesNotMatch(JSON.stringify(result), /restricted-|fixture-token/);
+});
+
+test('field audit stops and revokes the first token when catalog or canary baseline evidence is uncertain', async () => {
+  for (const [modify, reason] of [
+    [(data) => { data.errors = [{ type: 'FORBIDDEN', message: 'restricted-fixture-error' }]; }, 'canary-graphql-access-denied'],
+    [(data) => { data.data.repository.issue.state = 'OPEN'; }, 'canary-baseline-changed'],
+    [(data) => { data.data.repository.issue.issueFieldValues.pageInfo.hasNextPage = true; }, 'incomplete-canary-catalog'],
+    [(data) => { data.data.organization.issueFields.nodes[0].options[0].id = 'changed'; }, 'canary-field-catalog-mismatch'],
+    [(data) => { data.data.organization.issueTypes.nodes[0].pinnedFields = []; }, 'canary-field-catalog-mismatch'],
+  ]) {
+    const { collect, calls } = harness({ fieldMode: true, change: (request, data) => {
+      if (request.route === '/graphql') modify(data);
+      return data;
+    } });
+    const result = await collect();
+    assert.equal(result.status, 'held');
+    assert.equal(result.fieldCanariesVerified, false);
+    assert.equal(result.repositories[0].reason, reason);
+    assert.equal(result.repositories[1].status, 'not-queried');
+    assert.doesNotMatch(JSON.stringify(result), /restricted-/);
+    assert.equal(calls.filter(({ route }) => route.endsWith('/access_tokens')).length, 1);
+    assert.equal(calls.filter(({ method }) => method === 'DELETE').length, 1);
+  }
+});
+
+test('field audit redacts invalid protected binding input before making requests', async () => {
+  const { collect, calls } = harness({ fieldMode: true });
+  await assert.rejects(collect({ env: environment({
+    APP_COVERAGE_FIELD_CANARIES: 'true', ISSUE_FIELD_BINDINGS_JSON: 'fixture-secret-id',
+  }) }), (error) => /protected issue-field bindings/.test(error.message) && !error.message.includes('fixture-secret-id'));
+  assert.equal(calls.length, 0);
 });
