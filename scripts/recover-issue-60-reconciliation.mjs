@@ -77,6 +77,7 @@ const MISMATCHED_ARCHIVE_POLICY = {
   inspectionRunId: '49169032379',
   // Set through review only after the owner authorizes these two records.
   approvalUrl: null,
+  operatorId: null,
 };
 
 async function verifyRecoveryInstallation(env, jwt, fetchImpl) {
@@ -219,8 +220,11 @@ export async function recoverMismatchedArchive({ sql, env, fetchImpl, digest, ap
   if (apply && (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(env.GITHUB_REPOSITORY ?? '')
     || !policy.approvalUrl?.startsWith(`${sourceIssue}#issuecomment-`)
     || !/^[1-9][0-9]*$/.test(policy.approvalUrl.slice(`${sourceIssue}#issuecomment-`.length))
-    || !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? '') || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? '')
-    || !/^[a-zA-Z0-9-]+$/.test(env.GITHUB_ACTOR ?? ''))) throw new Error('The reviewed owner authorization or audit identity is missing.');
+    || !/^[1-9][0-9]*$/.test(env.GITHUB_ACTOR_ID ?? '') || env.GITHUB_ACTOR_ID !== policy.operatorId
+    || env.GITHUB_RUN_ATTEMPT !== '1' || !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? '')
+    || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? '') || !/^[a-zA-Z0-9-]+$/.test(env.GITHUB_ACTOR ?? ''))) {
+    throw new Error('The reviewed owner authorization or audit identity is missing.');
+  }
 
   const [rows, scan] = await sql.transaction([
     exhaustedInventoryQuery(sql),
@@ -238,7 +242,8 @@ export async function recoverMismatchedArchive({ sql, env, fetchImpl, digest, ap
 
   const migration = await readFile(new URL('../api/github/migrations/0010-archive-unavailable-mismatched-attempts.sql', import.meta.url), 'utf8');
   const operation = await readFile(new URL('./issue-60-archive-mismatched-attempts.sql', import.meta.url), 'utf8');
-  const evidence = JSON.stringify({ operator: env.GITHUB_ACTOR, run_id: env.GITHUB_RUN_ID, commit: env.GITHUB_SHA,
+  const evidence = JSON.stringify({ operator: env.GITHUB_ACTOR, operator_id: env.GITHUB_ACTOR_ID,
+    run_id: env.GITHUB_RUN_ID, commit: env.GITHUB_SHA,
     source_issue: sourceIssue, approval: policy.approvalUrl,
     initial_inspection_run_id: policy.inspectionRunId, snapshot_sha256: digest,
     history_pages: summary.history_pages, history_captured_at: summary.history_captured_at });

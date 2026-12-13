@@ -178,6 +178,15 @@ INSERT INTO public.webhook_redelivery_requests
 INSERT INTO public.webhook_reconciler_observations
   SELECT delivery_guid, '2026-10-02', observed_delivery_id::bigint, false, 163255060
   FROM jsonb_to_recordset(${mismatchedManifest}) AS m(delivery_guid text, observed_delivery_id text);
+INSERT INTO public.webhook_redelivery_requests
+  VALUES ('10000000-0000-4000-8000-000000000003', '2026-10-05', 'exhausted', 1, 8, '2026-10-05');
+DO $$ DECLARE rejected boolean := false; BEGIN
+  BEGIN PERFORM ${mismatchedApply};
+  EXCEPTION WHEN raise_exception THEN rejected := SQLERRM = 'The exhausted inventory changed'; END;
+  IF NOT rejected OR (SELECT count(*) FROM public.webhook_redelivery_archive) <> 161
+  THEN RAISE EXCEPTION 'A third exhausted request must stop the approved disposition'; END IF;
+END $$;
+DELETE FROM public.webhook_redelivery_requests WHERE delivery_guid = '10000000-0000-4000-8000-000000000003';
 DO $$ DECLARE rejected boolean := false; BEGIN
   BEGIN PERFORM ${mismatchedApply.replace('05.528124+00', '05.528123+00')};
   EXCEPTION WHEN raise_exception THEN rejected := true; END;

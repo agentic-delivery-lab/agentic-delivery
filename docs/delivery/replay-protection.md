@@ -247,7 +247,8 @@ The same reviewed-main operator workflow provides `reconciliation_followup`:
   reviewed snapshot SHA-256 supplied in `recovery_archive_sha256`. It verifies
   both exact attempts per GUID and scans the complete available history again.
 - `apply_mismatched_archive` also requires the owner's authorization for the
-  exact snapshot to be recorded in the reviewed policy on main. The database
+  exact snapshot and the designated operator's GitHub user ID in the reviewed
+  policy on main. The designated operator must dispatch a new run. The database
   transaction locks the four recovery tables before its first read, checks the
   exact state timestamp and both records, and retains the original queue,
   observation and scan snapshots. It verifies the archive read-back before

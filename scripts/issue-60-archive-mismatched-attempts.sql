@@ -31,6 +31,11 @@ BEGIN
     RAISE EXCEPTION 'The webhook delivery archive guard is unavailable';
   END IF;
 
+  IF (SELECT count(*) FROM (SELECT 1 FROM public.webhook_redelivery_requests
+    WHERE request_status = 'exhausted' LIMIT 3) bounded_exhausted) <> 2 THEN
+    RAISE EXCEPTION 'The exhausted inventory changed';
+  END IF;
+
   SELECT to_jsonb(s) INTO saved_scan
     FROM public.webhook_reconciler_state s
     WHERE state_key = 'github-app-deliveries' AND updated_at = expected_updated_at;

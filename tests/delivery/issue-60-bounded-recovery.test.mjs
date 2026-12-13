@@ -332,14 +332,15 @@ test('mismatched attempts require exact reads and complete history under the ver
 test('two-record archive binds the reviewed digest and fresh absence before any write', async () => {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
-  const selectedEnv = { ...env, CODEX_DELIVERY_APP_ID: '5011055', CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey };
+  const selectedEnv = { ...env, GITHUB_ACTOR_ID: '42', GITHUB_RUN_ATTEMPT: '1',
+    CODEX_DELIVERY_APP_ID: '5011055', CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey };
   const rows = [guid, '22345678-1234-4234-8234-123456789012'].map((delivery_guid, index) => ({
     delivery_guid, stored_delivery_id: String(BigInt(id) + BigInt(index * 2)),
     observed_delivery_id: String(BigInt(id) + BigInt(index * 2 + 1)), observation_installation_id: '163255060',
     has_success: false, has_observation: true, has_receipt: false,
   }));
   const digest = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
-  const policy = { snapshotSha256: digest, inspectionRunId: '1234',
+  const policy = { snapshotSha256: digest, inspectionRunId: '1234', operatorId: '42',
     approvalUrl: 'https://github.com/agentic-delivery-lab/agentic-delivery/issues/60#issuecomment-1234' };
   const timestamp = '2026-12-13 21:55:11.123456+00';
   const transactions = [];
@@ -372,6 +373,10 @@ test('two-record archive binds the reviewed digest and fresh absence before any 
     AGENTIC_DELIVERY_REPLAY_DATABASE_URL: 'postgresql://fixture:fixture@localhost/recovery_test' },
   mode: 'apply_mismatched_archive', archiveDigest: 'ff79c53c5cbfd8147922361db743a0933a615bbba714e9149fde945b85eb4382',
   sql, fetchImpl }), /authorization/);
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true,
+    env: { ...selectedEnv, GITHUB_ACTOR_ID: '43' } }), /authorization/);
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true,
+    env: { ...selectedEnv, GITHUB_RUN_ATTEMPT: '2' } }), /authorization/);
   await assert.rejects(recoverMismatchedArchive({ ...input, digest: '0'.repeat(64), apply: true }), /reviewed policy/);
   assert.equal(transactions.length, 0);
   assert.equal(calls.length, 0);
@@ -402,5 +407,6 @@ test('two-record archive binds the reviewed digest and fresh absence before any 
   assert.match(queries[4].statement, /CREATE OR REPLACE FUNCTION pg_temp/);
   assert.deepEqual(JSON.parse(queries[5].values[0]), rows);
   assert.equal(JSON.parse(queries[5].values[1]).approval, policy.approvalUrl);
+  assert.equal(JSON.parse(queries[5].values[1]).operator_id, '42');
   assert.equal(queries[5].values[2], timestamp);
 });
