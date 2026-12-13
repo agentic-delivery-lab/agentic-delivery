@@ -11,7 +11,7 @@ import { NeonReplayStore } from './lib/neon-replay-store.mjs';
 import { MANIFEST_SHA256, verifyAbsentHistory } from './archive-issue-60-deliveries.mjs';
 
 export function validateRecoveryContext(env, mode) {
-  if (!['inspect', 'inspect_exhausted', 'scan', 'replay_one'].includes(mode)
+  if (!['inspect', 'inspect_exhausted', 'inspect_mismatched_attempts', 'scan', 'replay_one'].includes(mode)
     || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_REPOSITORY_ID !== '1358455028'
     || env.CODEX_DELIVERY_APP_INSTALLATION_ID !== '163255060') throw new Error('Invalid recovery context.');
 }
@@ -107,7 +107,7 @@ function exhaustedObservationGap(row, installationId) {
   return null;
 }
 
-export async function inspectExhaustedDeliveries(sql, env, fetchImpl) {
+async function exhaustedInventory(sql) {
   const [rows] = await sql.transaction([
     sql`SELECT q.delivery_guid, q.github_delivery_id::text AS stored_delivery_id,
       o.newest_delivery_id::text AS observed_delivery_id,
@@ -122,6 +122,11 @@ export async function inspectExhaustedDeliveries(sql, env, fetchImpl) {
   ], { readOnly: true, isolationLevel: 'RepeatableRead', fetchOptions: { signal: AbortSignal.timeout(30000) } });
   if (rows.length > EXHAUSTED_INSPECTION_LIMIT) throw new Error('The exhausted delivery inventory exceeds the inspection bound.');
 
+  return rows;
+}
+
+export async function inspectExhaustedDeliveries(sql, env, fetchImpl) {
+  const rows = await exhaustedInventory(sql);
   const candidates = [];
   const observationGaps = {};
   for (const row of rows) {
@@ -141,6 +146,55 @@ export async function inspectExhaustedDeliveries(sql, env, fetchImpl) {
     candidate_snapshot_sha256: createHash('sha256').update(JSON.stringify(candidates)).digest('hex') };
 }
 
+function parseDelivery(body) {
+  return JSON.parse(body, (key, value, context) => {
+    if (key !== 'id' || typeof value !== 'number') return value;
+    if (!/^[1-9][0-9]*$/.test(context?.source ?? '')) throw new Error('Invalid exact delivery identity.');
+    return context.source;
+  });
+}
+
+async function deliveryAttemptAvailable(id, row, jwt, fetchImpl) {
+  const response = await fetchImpl(`https://api.github.com/app/hook/deliveries/${id}`, {
+    headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2026-03-10' }, signal: AbortSignal.timeout(15000),
+  });
+  if (response.status === 404) return false;
+  if (response.status !== 200) throw new Error('The exact delivery lookup failed.');
+  const delivery = parseDelivery(await response.text());
+  if (delivery?.id !== id || delivery?.guid?.toLowerCase() !== row.delivery_guid
+    || String(delivery.installation_id) !== row.observation_installation_id) {
+    throw new Error('The exact delivery lookup returned a different identity.');
+  }
+  return true;
+}
+
+export async function inspectMismatchedAttempts(sql, env, fetchImpl) {
+  const rows = await exhaustedInventory(sql);
+  const candidates = rows.filter((row) =>
+    exhaustedObservationGap(row, env.CODEX_DELIVERY_APP_INSTALLATION_ID) === 'different_observation_delivery_id');
+  const summary = { exhausted: rows.length, mismatched_attempts: candidates.length,
+    with_available_attempt: 0, absent_from_history: 0 };
+  if (!candidates.length) return summary;
+
+  const jwt = createGithubAppJwt({ appId: env.CODEX_DELIVERY_APP_ID, privateKey: env.CODEX_DELIVERY_APP_PRIVATE_KEY });
+  await verifyRecoveryInstallation(env, jwt, fetchImpl);
+  const safeFetch = boundedFetch({ fetchImpl });
+  const missing = [];
+  for (const row of candidates) {
+    const storedAvailable = await deliveryAttemptAvailable(row.stored_delivery_id, row, jwt, safeFetch);
+    const observedAvailable = await deliveryAttemptAvailable(row.observed_delivery_id, row, jwt, safeFetch);
+    if (storedAvailable || observedAvailable) summary.with_available_attempt += 1;
+    else missing.push(row);
+  }
+  if (!missing.length) return summary;
+
+  const history = await verifyAbsentHistory(missing, jwt, safeFetch);
+  return { ...summary, absent_from_history: missing.length, history_pages: history.pages,
+    history_captured_at: history.captured_at,
+    absence_snapshot_sha256: createHash('sha256').update(JSON.stringify(missing)).digest('hex') };
+}
+
 export async function prepareOneReplay(sql, env, guid, fetchImpl, registryLoader = loadParticipantRegistry) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(guid ?? '') || !/^[0-9]+$/.test(env.GITHUB_RUN_ID ?? '')
     || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? '') || !/^[a-zA-Z0-9-]+$/.test(env.GITHUB_ACTOR ?? '')) throw new Error('Invalid recovery identity.');
@@ -154,11 +208,7 @@ export async function prepareOneReplay(sql, env, guid, fetchImpl, registryLoader
     headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2026-03-10' }, signal: AbortSignal.timeout(15000),
   });
   if (!response.ok) throw new Error('The selected delivery is unavailable.');
-  const delivery = JSON.parse(await response.text(), (key, value, context) => {
-    if (key !== 'id' || typeof value !== 'number') return value;
-    if (!/^[1-9][0-9]*$/.test(context?.source ?? '')) throw new Error('Invalid exact delivery identity.');
-    return context.source;
-  });
+  const delivery = parseDelivery(await response.text());
   const registry = await registryLoader();
   validateCanaryDelivery(delivery, { guid, deliveryId: id, registry, centralRepositoryId: env.GITHUB_REPOSITORY_ID });
   const migration = await readFile(new URL('../api/github/migrations/0007-audit-targeted-reconciliation-recovery.sql', import.meta.url), 'utf8');
@@ -182,6 +232,7 @@ export async function followUp({ env = process.env, mode, guid, sql, store, fetc
   const client = sql ?? neon(databaseUrl.toString());
   if (mode === 'inspect') return { mode, ...await inspectRecovery(client) };
   if (mode === 'inspect_exhausted') return { mode, ...await inspectExhaustedDeliveries(client, env, fetchImpl) };
+  if (mode === 'inspect_mismatched_attempts') return { mode, ...await inspectMismatchedAttempts(client, env, fetchImpl) };
   const before = await inspectRecovery(client);
   if (before.archived !== '161' || !before.archive_guard_enabled) throw new Error('The archive recovery prerequisite is missing.');
   const safeFetch = boundedFetch({ fetchImpl });
