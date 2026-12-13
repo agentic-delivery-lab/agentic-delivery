@@ -366,6 +366,12 @@ test('two-record archive binds the reviewed digest and fresh absence before any 
   };
   const input = { sql, env: selectedEnv, fetchImpl, digest, policy };
   await assert.rejects(recoverMismatchedArchive({ ...input, apply: true, policy: { ...policy, approvalUrl: null } }), /authorization/);
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true,
+    policy: { ...policy, approvalUrl: policy.approvalUrl.replace('/issues/60', '/issues/62') } }), /authorization/);
+  await assert.rejects(followUp({ env: { ...selectedEnv,
+    AGENTIC_DELIVERY_REPLAY_DATABASE_URL: 'postgresql://fixture:fixture@localhost/recovery_test' },
+  mode: 'apply_mismatched_archive', archiveDigest: 'ff79c53c5cbfd8147922361db743a0933a615bbba714e9149fde945b85eb4382',
+  sql, fetchImpl }), /authorization/);
   await assert.rejects(recoverMismatchedArchive({ ...input, digest: '0'.repeat(64), apply: true }), /reviewed policy/);
   assert.equal(transactions.length, 0);
   assert.equal(calls.length, 0);

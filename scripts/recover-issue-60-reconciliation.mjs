@@ -215,7 +215,10 @@ export async function recoverMismatchedArchive({ sql, env, fetchImpl, digest, ap
   if (!/^[0-9a-f]{64}$/.test(digest ?? '') || digest !== policy.snapshotSha256) {
     throw new Error('The recovery snapshot does not match the reviewed policy.');
   }
-  if (apply && (!/^https:\/\/github\.com\/agentic-delivery-lab\/agentic-delivery\/issues\/60#issuecomment-[1-9][0-9]*$/.test(policy.approvalUrl ?? '')
+  const sourceIssue = `https://github.com/${env.GITHUB_REPOSITORY}/issues/60`;
+  if (apply && (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(env.GITHUB_REPOSITORY ?? '')
+    || !policy.approvalUrl?.startsWith(`${sourceIssue}#issuecomment-`)
+    || !/^[1-9][0-9]*$/.test(policy.approvalUrl.slice(`${sourceIssue}#issuecomment-`.length))
     || !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? '') || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? '')
     || !/^[a-zA-Z0-9-]+$/.test(env.GITHUB_ACTOR ?? ''))) throw new Error('The reviewed owner authorization or audit identity is missing.');
 
@@ -236,7 +239,7 @@ export async function recoverMismatchedArchive({ sql, env, fetchImpl, digest, ap
   const migration = await readFile(new URL('../api/github/migrations/0010-archive-unavailable-mismatched-attempts.sql', import.meta.url), 'utf8');
   const operation = await readFile(new URL('./issue-60-archive-mismatched-attempts.sql', import.meta.url), 'utf8');
   const evidence = JSON.stringify({ operator: env.GITHUB_ACTOR, run_id: env.GITHUB_RUN_ID, commit: env.GITHUB_SHA,
-    source_issue: 'https://github.com/agentic-delivery-lab/agentic-delivery/issues/60', approval: policy.approvalUrl,
+    source_issue: sourceIssue, approval: policy.approvalUrl,
     initial_inspection_run_id: policy.inspectionRunId, snapshot_sha256: digest,
     history_pages: summary.history_pages, history_captured_at: summary.history_captured_at });
 
