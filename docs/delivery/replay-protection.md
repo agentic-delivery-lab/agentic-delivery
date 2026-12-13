@@ -230,7 +230,10 @@ The same reviewed-main operator workflow provides `reconciliation_followup`:
   observations and controller receipt links, verifies the App installation,
   then scans the complete GitHub
   history for matched records without a receipt. It reports aggregate counts
-  and a snapshot digest without printing delivery IDs. Incomplete history or
+  and a snapshot digest without printing delivery IDs. For excluded records,
+  it counts the first unmet condition, including missing observations,
+  successful observations, and mismatched installation or delivery IDs.
+  Incomplete history or
   a candidate still present in GitHub stops the check. This observation does
   not approve archiving or change the queue.
 - `scan` uses the normal reconciliation algorithm with an internal zero-request
