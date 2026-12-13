@@ -1,5 +1,5 @@
 // agentic-primitive: {"id":"issue-60-bounded-reconciliation-recovery","kind":"script","enforcement":"deterministic","adrs":["ADR-0018"],"domains":["agentic-delivery-control-plane"]}
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,10 +8,10 @@ import { reconcileWebhookDeliveries } from '../api/cron/reconcile-webhooks.mjs';
 import { createGithubAppJwt } from './lib/github-app.mjs';
 import { loadParticipantRegistry, participantForRepository } from './lib/participant-registry.mjs';
 import { NeonReplayStore } from './lib/neon-replay-store.mjs';
-import { MANIFEST_SHA256 } from './archive-issue-60-deliveries.mjs';
+import { MANIFEST_SHA256, verifyAbsentHistory } from './archive-issue-60-deliveries.mjs';
 
 export function validateRecoveryContext(env, mode) {
-  if (!['inspect', 'scan', 'replay_one'].includes(mode)
+  if (!['inspect', 'inspect_exhausted', 'scan', 'replay_one'].includes(mode)
     || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_REPOSITORY_ID !== '1358455028'
     || env.CODEX_DELIVERY_APP_INSTALLATION_ID !== '163255060') throw new Error('Invalid recovery context.');
 }
@@ -69,6 +69,38 @@ export async function inspectRecovery(sql) {
   return { archived: rows[0][0]?.count, queue: rows[1], scan: rows[2], pending_receipts: rows[3], archive_guard_enabled: rows[4][0]?.archive_guard_enabled };
 }
 
+const EXHAUSTED_INSPECTION_LIMIT = 10;
+
+export async function inspectExhaustedDeliveries(sql, env, fetchImpl) {
+  const [rows] = await sql.transaction([
+    sql`SELECT q.delivery_guid, q.github_delivery_id::text AS stored_delivery_id,
+      o.newest_delivery_id::text AS observed_delivery_id,
+      o.installation_id::text AS observation_installation_id, o.has_success,
+      EXISTS (SELECT 1 FROM public.webhook_controller_receipts c
+        WHERE split_part(c.replay_key, ':', 2) = q.delivery_guid) AS has_receipt
+      FROM public.webhook_redelivery_requests q
+      LEFT JOIN public.webhook_reconciler_observations o USING (delivery_guid)
+      WHERE q.request_status = 'exhausted'
+      ORDER BY q.delivery_guid LIMIT ${EXHAUSTED_INSPECTION_LIMIT + 1}`,
+  ], { readOnly: true, isolationLevel: 'RepeatableRead', fetchOptions: { signal: AbortSignal.timeout(30000) } });
+  if (rows.length > EXHAUSTED_INSPECTION_LIMIT) throw new Error('The exhausted delivery inventory exceeds the inspection bound.');
+
+  const candidates = rows.filter((row) => row.has_receipt === false && row.has_success === false
+    && row.observation_installation_id === env.CODEX_DELIVERY_APP_INSTALLATION_ID
+    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(row.delivery_guid ?? '')
+    && /^[1-9][0-9]*$/.test(row.stored_delivery_id ?? '')
+    && row.observed_delivery_id === row.stored_delivery_id);
+  const summary = { exhausted: rows.length, with_receipt: rows.filter((row) => row.has_receipt).length,
+    matched_without_receipt: candidates.length };
+  if (!candidates.length) return summary;
+
+  const jwt = createGithubAppJwt({ appId: env.CODEX_DELIVERY_APP_ID, privateKey: env.CODEX_DELIVERY_APP_PRIVATE_KEY });
+  const history = await verifyAbsentHistory(candidates, jwt, boundedFetch({ fetchImpl }));
+  return { ...summary, absent_from_history: candidates.length, history_pages: history.pages,
+    history_captured_at: history.captured_at,
+    candidate_snapshot_sha256: createHash('sha256').update(JSON.stringify(candidates)).digest('hex') };
+}
+
 export async function prepareOneReplay(sql, env, guid, fetchImpl, registryLoader = loadParticipantRegistry) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(guid ?? '') || !/^[0-9]+$/.test(env.GITHUB_RUN_ID ?? '')
     || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? '') || !/^[a-zA-Z0-9-]+$/.test(env.GITHUB_ACTOR ?? '')) throw new Error('Invalid recovery identity.');
@@ -109,6 +141,7 @@ export async function followUp({ env = process.env, mode, guid, sql, store, fetc
   databaseUrl.hostname = databaseUrl.hostname.replace('-pooler.', '.');
   const client = sql ?? neon(databaseUrl.toString());
   if (mode === 'inspect') return { mode, ...await inspectRecovery(client) };
+  if (mode === 'inspect_exhausted') return { mode, ...await inspectExhaustedDeliveries(client, env, fetchImpl) };
   const before = await inspectRecovery(client);
   if (before.archived !== '161' || !before.archive_guard_enabled) throw new Error('The archive recovery prerequisite is missing.');
   const safeFetch = boundedFetch({ fetchImpl });
