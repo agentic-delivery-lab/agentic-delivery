@@ -14,6 +14,7 @@ and releases use [Semantic Versioning](https://semver.org/).
 - Allow #60 operators to check exhausted webhook deliveries against GitHub
   history without exposing delivery IDs or changing the recovery queue.
   The inspection reports why records were excluded from the history check.
+  A separate read-only mode checks both attempts when their delivery IDs differ.
 
 - Prepare the capability selection for accepted Primitive 0.2.0. A compatible
   controller release and consumer adoption remain separate.

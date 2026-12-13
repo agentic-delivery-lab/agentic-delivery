@@ -236,6 +236,13 @@ The same reviewed-main operator workflow provides `reconciliation_followup`:
   Incomplete history or
   a candidate still present in GitHub stops the check. This observation does
   not approve archiving or change the queue.
+- `inspect_mismatched_attempts` checks exhausted records whose stored and
+  observed delivery IDs differ. It reads both exact IDs through the verified
+  GitHub App. Two `404` responses require a complete scan of the App's
+  available delivery history for the same GUID. It reports aggregate counts
+  and a snapshot digest for records with confirmed absence. An identity
+  mismatch, ambiguous response, or incomplete history stops the inspection.
+  The inspection leaves the recovery queue and checkpoint untouched.
 - `scan` uses the normal reconciliation algorithm with an internal zero-request
   limit. It updates observations, receipt links and queue outcomes, preserves
   unresolved checkpoint holds, and sends no redelivery API requests. Repeat
