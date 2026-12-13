@@ -3,7 +3,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { boundedFetch, followUp, inspectRecovery, prepareOneReplay, validateCanaryDelivery, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
+import { boundedFetch, followUp, inspectExhaustedDeliveries, inspectRecovery, prepareOneReplay, validateCanaryDelivery, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
 
 const guid = '12345678-1234-4234-8234-123456789012';
 const id = '3847041198202052608';
@@ -15,7 +15,7 @@ const delivery = { delivered_at: new Date(Date.now() - 60_000).toISOString(), gu
 const validate = (value, selectedRegistry = registry) => validateCanaryDelivery(value, { guid, deliveryId: id, registry: selectedRegistry, centralRepositoryId: env.GITHUB_REPOSITORY_ID });
 
 test('recovery identity requires main, native central repository ID and correct installation', () => {
-  for (const mode of ['inspect', 'scan', 'replay_one']) validateRecoveryContext(env, mode);
+  for (const mode of ['inspect', 'inspect_exhausted', 'scan', 'replay_one']) validateRecoveryContext(env, mode);
   for (const change of [{ GITHUB_REF: 'refs/heads/feature' }, { GITHUB_REPOSITORY_ID: '2' }, { CODEX_DELIVERY_APP_INSTALLATION_ID: '2' }]) {
     assert.throws(() => validateRecoveryContext({ ...env, ...change }, 'scan'));
   }
@@ -176,4 +176,59 @@ test('full follow-up composes audit preparation, exact target selection and one 
     assert.equal(statements.filter(({ statement }) => statement.startsWith('WITH candidates')).length, mode === 'scan' ? 0 : 1);
     assert.equal(result.after.archive_guard_enabled, true);
   }
+});
+
+test('exhausted inspection reads bounded state and emits only aggregate absence evidence', async () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+  const sql = (strings, ...values) => {
+    assert.match(strings.join('?'), /SELECT.*delivery_guid/s);
+    assert.deepEqual(values, [11]);
+    return {};
+  };
+  sql.transaction = async (queries, options) => {
+    assert.equal(queries.length, 1);
+    assert.equal(options.readOnly, true);
+    const candidate = { delivery_guid: guid, stored_delivery_id: id, observed_delivery_id: id,
+      observation_installation_id: env.CODEX_DELIVERY_APP_INSTALLATION_ID, has_success: false, has_receipt: false };
+    return [[candidate, { ...candidate, has_receipt: true }, { ...candidate, observed_delivery_id: '42' }]];
+  };
+  const observations = [[], [{ guid: '22345678-1234-4234-8234-123456789012' }]];
+  const checked = [];
+  const inspectionEnv = { ...env, CODEX_DELIVERY_APP_ID: '5011055', CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey };
+  const installation = { id: 163255060, app_id: 5011055, target_type: 'Organization',
+    target_id: 327861320, suspended_at: null };
+  const installationUrl = 'https://api.github.com/app/installations/163255060';
+  const report = await inspectExhaustedDeliveries(sql, inspectionEnv,
+    async (url, options) => {
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.method ?? 'GET', 'GET');
+      if (url === installationUrl) return new Response(JSON.stringify(installation));
+      checked.push(url);
+      const next = checked.length === 1 ? { link: '<https://api.github.com/app/hook/deliveries?cursor=next>; rel="next"' } : {};
+      return new Response(JSON.stringify(observations.shift()), { headers: next });
+    });
+  assert.equal(checked.length, 2);
+  assert.equal(report.exhausted, 3);
+  assert.equal(report.with_receipt, 1);
+  assert.equal(report.absent_from_history, 1);
+  assert.match(report.candidate_snapshot_sha256, /^[0-9a-f]{64}$/);
+  assert.ok(!JSON.stringify(report).includes(guid));
+  assert.ok(!JSON.stringify(report).includes(id));
+  await assert.rejects(inspectExhaustedDeliveries(sql, inspectionEnv,
+    async (url) => new Response(JSON.stringify(url === installationUrl ? installation : [{ guid }]))),
+  /available in fresh history/);
+  const wrongInstallationCalls = [];
+  await assert.rejects(inspectExhaustedDeliveries(sql, inspectionEnv, async (url) => {
+    wrongInstallationCalls.push(url);
+    return new Response(JSON.stringify({ ...installation, app_id: 123 }));
+  }), /installation could not be verified/);
+  assert.deepEqual(wrongInstallationCalls, [installationUrl]);
+});
+
+test('exhausted inspection holds on an incomplete local inventory before using GitHub', async () => {
+  const sql = () => ({});
+  sql.transaction = async () => [Array(11).fill({})];
+  await assert.rejects(inspectExhaustedDeliveries(sql, env,
+    async () => assert.fail('Out-of-bound inventory must not call GitHub.')), /exceeds the inspection bound/);
 });
