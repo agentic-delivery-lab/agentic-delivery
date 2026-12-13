@@ -11,7 +11,7 @@ import { NeonReplayStore } from './lib/neon-replay-store.mjs';
 import { MANIFEST_SHA256, verifyAbsentHistory } from './archive-issue-60-deliveries.mjs';
 
 export function validateRecoveryContext(env, mode) {
-  if (!['inspect', 'inspect_exhausted', 'inspect_mismatched_attempts', 'scan', 'replay_one'].includes(mode)
+  if (!['inspect', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one'].includes(mode)
     || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_REPOSITORY_ID !== '1358455028'
     || env.CODEX_DELIVERY_APP_INSTALLATION_ID !== '163255060') throw new Error('Invalid recovery context.');
 }
@@ -72,6 +72,13 @@ export async function inspectRecovery(sql) {
 const EXHAUSTED_INSPECTION_LIMIT = 10;
 const RECOVERY_APP_ID = 5011055;
 const RECOVERY_ORGANIZATION_ID = 327861320;
+const MISMATCHED_ARCHIVE_POLICY = {
+  snapshotSha256: 'ff79c53c5cbfd8147922361db743a0933a615bbba714e9149fde945b85eb4382',
+  inspectionRunId: '49169032379',
+  // Set through review only after the owner authorizes these two records.
+  approvalUrl: null,
+  operatorId: null,
+};
 
 async function verifyRecoveryInstallation(env, jwt, fetchImpl) {
   const installationId = env.CODEX_DELIVERY_APP_INSTALLATION_ID;
@@ -107,9 +114,8 @@ function exhaustedObservationGap(row, installationId) {
   return null;
 }
 
-async function exhaustedInventory(sql) {
-  const [rows] = await sql.transaction([
-    sql`SELECT q.delivery_guid, q.github_delivery_id::text AS stored_delivery_id,
+function exhaustedInventoryQuery(sql) {
+  return sql`SELECT q.delivery_guid, q.github_delivery_id::text AS stored_delivery_id,
       o.newest_delivery_id::text AS observed_delivery_id,
       o.installation_id::text AS observation_installation_id, o.has_success,
       o.delivery_guid IS NOT NULL AS has_observation,
@@ -118,8 +124,11 @@ async function exhaustedInventory(sql) {
       FROM public.webhook_redelivery_requests q
       LEFT JOIN public.webhook_reconciler_observations o USING (delivery_guid)
       WHERE q.request_status = 'exhausted'
-      ORDER BY q.delivery_guid LIMIT ${EXHAUSTED_INSPECTION_LIMIT + 1}`,
-  ], { readOnly: true, isolationLevel: 'RepeatableRead', fetchOptions: { signal: AbortSignal.timeout(30000) } });
+      ORDER BY q.delivery_guid LIMIT ${EXHAUSTED_INSPECTION_LIMIT + 1}`;
+}
+
+async function exhaustedInventory(sql) {
+  const [rows] = await sql.transaction([exhaustedInventoryQuery(sql)], { readOnly: true, isolationLevel: 'RepeatableRead', fetchOptions: { signal: AbortSignal.timeout(30000) } });
   if (rows.length > EXHAUSTED_INSPECTION_LIMIT) throw new Error('The exhausted delivery inventory exceeds the inspection bound.');
 
   return rows;
@@ -169,13 +178,12 @@ async function deliveryAttemptAvailable(id, row, jwt, fetchImpl) {
   return true;
 }
 
-export async function inspectMismatchedAttempts(sql, env, fetchImpl) {
-  const rows = await exhaustedInventory(sql);
+async function verifyMismatchedAttempts(rows, env, fetchImpl) {
   const candidates = rows.filter((row) =>
     exhaustedObservationGap(row, env.CODEX_DELIVERY_APP_INSTALLATION_ID) === 'different_observation_delivery_id');
   const summary = { exhausted: rows.length, mismatched_attempts: candidates.length,
     with_available_attempt: 0, absent_from_history: 0 };
-  if (!candidates.length) return summary;
+  if (!candidates.length) return { summary, missing: [] };
 
   const jwt = createGithubAppJwt({ appId: env.CODEX_DELIVERY_APP_ID, privateKey: env.CODEX_DELIVERY_APP_PRIVATE_KEY });
   await verifyRecoveryInstallation(env, jwt, fetchImpl);
@@ -187,12 +195,71 @@ export async function inspectMismatchedAttempts(sql, env, fetchImpl) {
     if (storedAvailable || observedAvailable) summary.with_available_attempt += 1;
     else missing.push(row);
   }
-  if (!missing.length) return summary;
+  if (!missing.length) return { summary, missing };
 
   const history = await verifyAbsentHistory(missing, jwt, safeFetch);
-  return { ...summary, absent_from_history: missing.length, history_pages: history.pages,
-    history_captured_at: history.captured_at,
-    absence_snapshot_sha256: createHash('sha256').update(JSON.stringify(missing)).digest('hex') };
+  return { missing, summary: { ...summary, absent_from_history: missing.length, history_pages: history.pages,
+    history_captured_at: history.captured_at, absence_snapshot_sha256: snapshotDigest(missing) } };
+}
+
+function snapshotDigest(rows) {
+  return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+}
+
+export async function inspectMismatchedAttempts(sql, env, fetchImpl) {
+  const rows = await exhaustedInventory(sql);
+  const { summary } = await verifyMismatchedAttempts(rows, env, fetchImpl);
+  return summary;
+}
+
+export async function recoverMismatchedArchive({ sql, env, fetchImpl, digest, apply, policy }) {
+  if (!/^[0-9a-f]{64}$/.test(digest ?? '') || digest !== policy.snapshotSha256) {
+    throw new Error('The recovery snapshot does not match the reviewed policy.');
+  }
+  const sourceIssue = `https://github.com/${env.GITHUB_REPOSITORY}/issues/60`;
+  if (apply && (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(env.GITHUB_REPOSITORY ?? '')
+    || !policy.approvalUrl?.startsWith(`${sourceIssue}#issuecomment-`)
+    || !/^[1-9][0-9]*$/.test(policy.approvalUrl.slice(`${sourceIssue}#issuecomment-`.length))
+    || !/^[1-9][0-9]*$/.test(env.GITHUB_ACTOR_ID ?? '') || env.GITHUB_ACTOR_ID !== policy.operatorId
+    || env.GITHUB_RUN_ATTEMPT !== '1' || !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? '')
+    || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? '') || !/^[a-zA-Z0-9-]+$/.test(env.GITHUB_ACTOR ?? ''))) {
+    throw new Error('The reviewed owner authorization or audit identity is missing.');
+  }
+
+  const [rows, scan] = await sql.transaction([
+    exhaustedInventoryQuery(sql),
+    sql`SELECT updated_at::text AS updated_at FROM public.webhook_reconciler_state WHERE state_key = 'github-app-deliveries'`,
+  ], { readOnly: true, isolationLevel: 'RepeatableRead', fetchOptions: { signal: AbortSignal.timeout(30000) } });
+  if (rows.length !== 2 || new Set(rows.map((row) => row.delivery_guid)).size !== 2 || snapshotDigest(rows) !== digest
+    || scan.length !== 1 || typeof scan[0].updated_at !== 'string') {
+    throw new Error('The exhausted requests or the scan state no longer match the reviewed scope.');
+  }
+  const { missing, summary } = await verifyMismatchedAttempts(rows, env, fetchImpl);
+  if (missing.length !== 2 || summary.absence_snapshot_sha256 !== digest) {
+    throw new Error('GitHub no longer confirms absence for the exact recovery scope.');
+  }
+  if (!apply) return summary;
+
+  const migration = await readFile(new URL('../api/github/migrations/0010-archive-unavailable-mismatched-attempts.sql', import.meta.url), 'utf8');
+  const operation = await readFile(new URL('./issue-60-archive-mismatched-attempts.sql', import.meta.url), 'utf8');
+  const evidence = JSON.stringify({ operator: env.GITHUB_ACTOR, operator_id: env.GITHUB_ACTOR_ID,
+    run_id: env.GITHUB_RUN_ID, commit: env.GITHUB_SHA,
+    source_issue: sourceIssue, approval: policy.approvalUrl,
+    initial_inspection_run_id: policy.inspectionRunId, snapshot_sha256: digest,
+    history_pages: summary.history_pages, history_captured_at: summary.history_captured_at });
+
+  const results = await sql.transaction([
+    sql`SET LOCAL lock_timeout = '5s'`,
+    sql`SET LOCAL statement_timeout = '15s'`,
+    sql`LOCK TABLE public.webhook_reconciler_state, public.webhook_reconciler_observations,
+      public.webhook_redelivery_requests, public.webhook_controller_receipts IN ACCESS EXCLUSIVE MODE`,
+    sql.query(migration, []),
+    sql.query(operation, []),
+    sql`SELECT pg_temp.archive_issue_60_mismatched_attempts(${JSON.stringify(missing)}::jsonb,
+      ${evidence}::jsonb, ${scan[0].updated_at}::timestamptz) AS archived`,
+  ], { isolationLevel: 'Serializable', fetchOptions: { signal: AbortSignal.timeout(30000) } });
+  if (results.at(-1)[0]?.archived !== 2) throw new Error('The archive disposition could not be verified.');
+  return { ...summary, archived: 2, scan_restarted: true };
 }
 
 export async function prepareOneReplay(sql, env, guid, fetchImpl, registryLoader = loadParticipantRegistry) {
@@ -225,7 +292,7 @@ export async function prepareOneReplay(sql, env, guid, fetchImpl, registryLoader
   return id;
 }
 
-export async function followUp({ env = process.env, mode, guid, sql, store, fetchImpl = fetch } = {}) {
+export async function followUp({ env = process.env, mode, guid, archiveDigest, sql, store, fetchImpl = fetch } = {}) {
   validateRecoveryContext(env, mode);
   const databaseUrl = new URL(env.AGENTIC_DELIVERY_REPLAY_DATABASE_URL);
   databaseUrl.hostname = databaseUrl.hostname.replace('-pooler.', '.');
@@ -233,6 +300,10 @@ export async function followUp({ env = process.env, mode, guid, sql, store, fetc
   if (mode === 'inspect') return { mode, ...await inspectRecovery(client) };
   if (mode === 'inspect_exhausted') return { mode, ...await inspectExhaustedDeliveries(client, env, fetchImpl) };
   if (mode === 'inspect_mismatched_attempts') return { mode, ...await inspectMismatchedAttempts(client, env, fetchImpl) };
+  if (mode === 'preview_mismatched_archive' || mode === 'apply_mismatched_archive') {
+    return { mode, ...await recoverMismatchedArchive({ sql: client, env, fetchImpl, digest: archiveDigest,
+      apply: mode === 'apply_mismatched_archive', policy: MISMATCHED_ARCHIVE_POLICY }) };
+  }
   const before = await inspectRecovery(client);
   if (before.archived !== '161' || !before.archive_guard_enabled) throw new Error('The archive recovery prerequisite is missing.');
   const safeFetch = boundedFetch({ fetchImpl });
@@ -257,6 +328,7 @@ export async function followUp({ env = process.env, mode, guid, sql, store, fetc
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, 'utf8'));
-    console.log(JSON.stringify(await followUp({ mode: event.inputs?.reconciliation_followup, guid: event.inputs?.recovery_delivery_guid })));
+    console.log(JSON.stringify(await followUp({ mode: event.inputs?.reconciliation_followup, guid: event.inputs?.recovery_delivery_guid,
+      archiveDigest: event.inputs?.recovery_archive_sha256 })));
   } catch { console.error('Bounded recovery failed; inspect the protected state before retrying.'); process.exitCode = 1; }
 }
