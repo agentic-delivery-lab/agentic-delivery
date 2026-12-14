@@ -226,6 +226,34 @@ The same reviewed-main operator workflow provides `reconciliation_followup`:
 
 - `inspect` reads archive count, guard enforcement, queue states, scan state and
   pending receipt identities in a read-only repeatable-read transaction.
+- `inspect_exhausted` reads up to ten exhausted records. It checks matching
+  observations and controller receipt links, verifies the App installation,
+  then scans the complete GitHub
+  history for matched records without a receipt. It reports aggregate counts
+  and a snapshot digest without printing delivery IDs. For excluded records,
+  it counts the first unmet condition, including missing observations,
+  successful observations, and mismatched installation or delivery IDs.
+  Incomplete history or
+  a candidate still present in GitHub stops the check. This observation does
+  not approve archiving or change the queue.
+- `inspect_mismatched_attempts` checks exhausted records whose stored and
+  observed delivery IDs differ. It reads both exact IDs through the verified
+  GitHub App. Two `404` responses require a complete scan of the App's
+  available delivery history for the same GUID. It reports aggregate counts
+  and a snapshot digest for records with confirmed absence. An identity
+  mismatch, ambiguous response, or incomplete history stops the inspection.
+  The inspection leaves the recovery queue and checkpoint untouched.
+- `preview_mismatched_archive` checks the two exhausted records against the
+  reviewed snapshot SHA-256 supplied in `recovery_archive_sha256`. It verifies
+  both exact attempts per GUID and scans the complete available history again.
+- `apply_mismatched_archive` also requires the owner's authorization for the
+  exact snapshot and the designated operator's GitHub user ID in the reviewed
+  policy on main. The designated operator must dispatch a new run. The database
+  transaction locks the four recovery tables before its first read, checks the
+  exact state timestamp and both records, and retains the original queue,
+  observation and scan snapshots. It verifies the archive read-back before
+  committing. It restarts pagination from the last completed checkpoint.
+  Run reconciliation separately and confirm that the checkpoint advances.
 - `scan` uses the normal reconciliation algorithm with an internal zero-request
   limit. It updates observations, receipt links and queue outcomes, preserves
   unresolved checkpoint holds, and sends no redelivery API requests. Repeat

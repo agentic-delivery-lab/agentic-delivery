@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { boundedFetch, followUp, inspectRecovery, prepareOneReplay, validateCanaryDelivery, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
+import { boundedFetch, followUp, inspectExhaustedDeliveries, inspectRecovery, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
 
 const guid = '12345678-1234-4234-8234-123456789012';
 const id = '3847041198202052608';
@@ -15,7 +15,7 @@ const delivery = { delivered_at: new Date(Date.now() - 60_000).toISOString(), gu
 const validate = (value, selectedRegistry = registry) => validateCanaryDelivery(value, { guid, deliveryId: id, registry: selectedRegistry, centralRepositoryId: env.GITHUB_REPOSITORY_ID });
 
 test('recovery identity requires main, native central repository ID and correct installation', () => {
-  for (const mode of ['inspect', 'scan', 'replay_one']) validateRecoveryContext(env, mode);
+  for (const mode of ['inspect', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one']) validateRecoveryContext(env, mode);
   for (const change of [{ GITHUB_REF: 'refs/heads/feature' }, { GITHUB_REPOSITORY_ID: '2' }, { CODEX_DELIVERY_APP_INSTALLATION_ID: '2' }]) {
     assert.throws(() => validateRecoveryContext({ ...env, ...change }, 'scan'));
   }
@@ -106,6 +106,10 @@ test('all secret-bearing follow-up modes are main-only, mutually exclusive and s
   assert.equal(job.concurrency.group, workflow.jobs['reconciliation-recovery'].concurrency.group);
   assert.equal(job['timeout-minutes'], 7, 'The validated delivery-age margin covers the job timeout.');
   assert.equal(workflow.on.workflow_dispatch.inputs.reconciliation_followup.default, 'disabled');
+  for (const mode of ['inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive']) {
+    assert.ok(workflow.on.workflow_dispatch.inputs.reconciliation_followup.options.includes(mode));
+  }
+  assert.equal(workflow.on.workflow_dispatch.inputs.recovery_archive_sha256.default, '');
   assert.equal(job.steps.filter((step) => step.env?.CODEX_DELIVERY_APP_PRIVATE_KEY).length, 1);
   assert.ok(job.steps.every((step) => !String(step.run).includes('codex-preflight')));
 });
@@ -176,4 +180,233 @@ test('full follow-up composes audit preparation, exact target selection and one 
     assert.equal(statements.filter(({ statement }) => statement.startsWith('WITH candidates')).length, mode === 'scan' ? 0 : 1);
     assert.equal(result.after.archive_guard_enabled, true);
   }
+});
+
+test('exhausted inspection reads bounded state and emits only aggregate absence evidence', async () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+  const sql = (strings, ...values) => {
+    assert.match(strings.join('?'), /SELECT.*delivery_guid/s);
+    assert.deepEqual(values, [11]);
+    return {};
+  };
+  sql.transaction = async (queries, options) => {
+    assert.equal(queries.length, 1);
+    assert.equal(options.readOnly, true);
+    const candidate = { delivery_guid: guid, stored_delivery_id: id, observed_delivery_id: id,
+      observation_installation_id: env.CODEX_DELIVERY_APP_INSTALLATION_ID, has_success: false, has_observation: true, has_receipt: false };
+    return [[candidate, { ...candidate, has_receipt: true }, { ...candidate, observed_delivery_id: '42' }]];
+  };
+  const observations = [[], [{ guid: '22345678-1234-4234-8234-123456789012' }]];
+  const checked = [];
+  const inspectionEnv = { ...env, CODEX_DELIVERY_APP_ID: '5011055', CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey };
+  const installation = { id: 163255060, app_id: 5011055, target_type: 'Organization',
+    target_id: 327861320, suspended_at: null };
+  const installationUrl = 'https://api.github.com/app/installations/163255060';
+  const report = await inspectExhaustedDeliveries(sql, inspectionEnv,
+    async (url, options) => {
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.method ?? 'GET', 'GET');
+      if (url === installationUrl) return new Response(JSON.stringify(installation));
+      checked.push(url);
+      const next = checked.length === 1 ? { link: '<https://api.github.com/app/hook/deliveries?cursor=next>; rel="next"' } : {};
+      return new Response(JSON.stringify(observations.shift()), { headers: next });
+    });
+  assert.equal(checked.length, 2);
+  assert.equal(report.exhausted, 3);
+  assert.equal(report.with_receipt, 1);
+  assert.equal(report.absent_from_history, 1);
+  assert.deepEqual(report.observation_gaps, { with_controller_receipt: 1, different_observation_delivery_id: 1 });
+  assert.match(report.candidate_snapshot_sha256, /^[0-9a-f]{64}$/);
+  assert.ok(!JSON.stringify(report).includes(guid));
+  assert.ok(!JSON.stringify(report).includes(id));
+  await assert.rejects(inspectExhaustedDeliveries(sql, inspectionEnv,
+    async (url) => new Response(JSON.stringify(url === installationUrl ? installation : [{ guid }]))),
+  /available in fresh history/);
+  const wrongInstallationCalls = [];
+  await assert.rejects(inspectExhaustedDeliveries(sql, inspectionEnv, async (url) => {
+    wrongInstallationCalls.push(url);
+    return new Response(JSON.stringify({ ...installation, app_id: 123 }));
+  }), /installation could not be verified/);
+  assert.deepEqual(wrongInstallationCalls, [installationUrl]);
+});
+
+test('exhausted inspection holds on an incomplete local inventory before using GitHub', async () => {
+  const sql = () => ({});
+  sql.transaction = async () => [Array(11).fill({})];
+  await assert.rejects(inspectExhaustedDeliveries(sql, env,
+    async () => assert.fail('Out-of-bound inventory must not call GitHub.')), /exceeds the inspection bound/);
+});
+
+test('exhausted inspection explains unmatched records without querying GitHub', async () => {
+  const clean = { delivery_guid: guid, stored_delivery_id: id, observed_delivery_id: id,
+    observation_installation_id: env.CODEX_DELIVERY_APP_INSTALLATION_ID, has_success: false,
+    has_observation: true, has_receipt: false };
+  const rows = [
+    { ...clean, has_observation: false },
+    { ...clean, has_success: true },
+    { ...clean, has_success: null },
+    { ...clean, observation_installation_id: null },
+    { ...clean, observation_installation_id: '42' },
+    { ...clean, stored_delivery_id: 'invalid' },
+    { ...clean, observed_delivery_id: null },
+    { ...clean, observed_delivery_id: '42' },
+  ];
+  const sql = () => ({});
+  sql.transaction = async () => [rows];
+  const report = await inspectExhaustedDeliveries(sql, env,
+    async () => assert.fail('Unmatched records must not reach GitHub history.'));
+  assert.deepEqual(report, {
+    exhausted: 8, with_receipt: 0, matched_without_receipt: 0,
+    observation_gaps: {
+      missing_observation: 1, successful_observation: 1, unknown_observation_outcome: 1,
+      missing_observation_installation: 1, different_observation_installation: 1,
+      invalid_queue_identity: 1, invalid_observation_delivery_id: 1, different_observation_delivery_id: 1,
+    },
+  });
+});
+
+test('mismatched attempts require exact reads and complete history under the verified App', async () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+  const observedId = '3847041198202052609';
+  const installation = { id: 163255060, app_id: 5011055, target_type: 'Organization',
+    target_id: 327861320, suspended_at: null };
+  const row = { delivery_guid: guid, stored_delivery_id: id, observed_delivery_id: observedId,
+    observation_installation_id: '163255060', has_receipt: false, has_observation: true, has_success: false };
+  const sql = (strings) => {
+    assert.match(strings.join('?'), /^SELECT/i);
+    return {};
+  };
+  sql.transaction = async (queries, options) => {
+    assert.equal(queries.length, 1);
+    assert.equal(options.readOnly, true);
+    assert.equal(options.isolationLevel, 'RepeatableRead');
+    return [[row, { ...row, has_receipt: true }]];
+  };
+  const absent = () => new Response(null, { status: 404 });
+  const attempt = (attemptId) => new Response(`{"id":${attemptId},"guid":"${guid.toUpperCase()}","installation_id":163255060}`);
+  const root = 'https://api.github.com';
+  const historyUrl = `${root}/app/hook/deliveries?per_page=100`;
+  const nextUrl = `${root}/app/hook/deliveries?cursor=next`;
+  const calls = [];
+  const run = (stored, observed, history, installed = installation) => {
+    calls.length = 0;
+    return followUp({ env: { ...env, CODEX_DELIVERY_APP_ID: '5011055', CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey,
+      AGENTIC_DELIVERY_REPLAY_DATABASE_URL: 'postgresql://fixture:fixture@localhost/recovery_test' },
+    mode: 'inspect_mismatched_attempts', sql, fetchImpl: async (url, options) => {
+      assert.equal(options.method ?? 'GET', 'GET');
+      assert.equal(options.redirect, 'error');
+      calls.push(url);
+      if (url === `${root}/app/installations/163255060`) return Response.json(installed);
+      if (url === `${root}/app/hook/deliveries/${id}`) return stored();
+      if (url === `${root}/app/hook/deliveries/${observedId}`) return observed();
+      if (url === historyUrl) return Response.json([], { headers: { link: `<${nextUrl}>; rel="next"` } });
+      if (url === nextUrl) return Response.json(history);
+      assert.fail('Unexpected destination.');
+    } });
+  };
+
+  const missing = await run(absent, absent, []);
+  assert.deepEqual(calls, [`${root}/app/installations/163255060`, `${root}/app/hook/deliveries/${id}`,
+    `${root}/app/hook/deliveries/${observedId}`, historyUrl, nextUrl]);
+  assert.equal(missing.exhausted, 2);
+  assert.equal(missing.mismatched_attempts, 1);
+  assert.equal(missing.absent_from_history, 1);
+  assert.equal(missing.history_pages, 2);
+  assert.match(missing.absence_snapshot_sha256, /^[0-9a-f]{64}$/);
+  for (const value of [guid, id, observedId]) assert.ok(!JSON.stringify(missing).includes(value));
+
+  const live = await run(() => attempt(id), absent, []);
+  assert.equal(live.with_available_attempt, 1);
+  assert.equal(live.absent_from_history, 0);
+  assert.equal(calls.length, 3);
+
+  await assert.rejects(run(() => attempt(observedId), absent, []), /different identity/);
+  await assert.rejects(run(() => new Response(null, { status: 403 }), absent, []), /lookup failed/);
+  await assert.rejects(run(absent, absent, [{ guid: guid.toUpperCase() }]), /available in fresh history/);
+  await assert.rejects(run(absent, absent, [], { ...installation, suspended_at: '2026-12-01' }), /installation could not be verified/);
+  assert.deepEqual(calls, [`${root}/app/installations/163255060`]);
+});
+
+test('two-record archive binds the reviewed digest and fresh absence before any write', async () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+  const selectedEnv = { ...env, GITHUB_ACTOR_ID: '42', GITHUB_RUN_ATTEMPT: '1',
+    CODEX_DELIVERY_APP_ID: '5011055', CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey };
+  const rows = [guid, '22345678-1234-4234-8234-123456789012'].map((delivery_guid, index) => ({
+    delivery_guid, stored_delivery_id: String(BigInt(id) + BigInt(index * 2)),
+    observed_delivery_id: String(BigInt(id) + BigInt(index * 2 + 1)), observation_installation_id: '163255060',
+    has_success: false, has_observation: true, has_receipt: false,
+  }));
+  const digest = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  const policy = { snapshotSha256: digest, inspectionRunId: '1234', operatorId: '42',
+    approvalUrl: 'https://github.com/agentic-delivery-lab/agentic-delivery/issues/60#issuecomment-1234' };
+  const timestamp = '2026-12-13 21:55:11.123456+00';
+  const transactions = [];
+  const sql = (strings, ...values) => ({ statement: strings.join('?'), values });
+  sql.query = (statement, values) => ({ statement, values });
+  let inventory = rows;
+  sql.transaction = async (queries, options) => {
+    transactions.push({ queries, options });
+    if (options.readOnly) return [inventory, [{ updated_at: timestamp }]];
+    return [[], [], [], [], [], [{ archived: 2 }]];
+  };
+  const calls = [];
+  let history = [];
+  const fetchImpl = async (url, options) => {
+    calls.push(url);
+    assert.equal(options.method ?? 'GET', 'GET');
+    assert.equal(options.redirect, 'error');
+    if (url.endsWith('/installations/163255060')) return Response.json({
+      id: 163255060, app_id: 5011055, target_type: 'Organization', target_id: 327861320, suspended_at: null,
+    });
+    if (url.endsWith('/deliveries?per_page=100')) return Response.json(history);
+    assert.match(url, /^https:\/\/api\.github\.com\/app\/hook\/deliveries\/[1-9][0-9]*$/);
+    return new Response(null, { status: 404 });
+  };
+  const input = { sql, env: selectedEnv, fetchImpl, digest, policy };
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true, policy: { ...policy, approvalUrl: null } }), /authorization/);
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true,
+    policy: { ...policy, approvalUrl: policy.approvalUrl.replace('/issues/60', '/issues/62') } }), /authorization/);
+  await assert.rejects(followUp({ env: { ...selectedEnv,
+    AGENTIC_DELIVERY_REPLAY_DATABASE_URL: 'postgresql://fixture:fixture@localhost/recovery_test' },
+  mode: 'apply_mismatched_archive', archiveDigest: 'ff79c53c5cbfd8147922361db743a0933a615bbba714e9149fde945b85eb4382',
+  sql, fetchImpl }), /authorization/);
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true,
+    env: { ...selectedEnv, GITHUB_ACTOR_ID: '43' } }), /authorization/);
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true,
+    env: { ...selectedEnv, GITHUB_RUN_ATTEMPT: '2' } }), /authorization/);
+  await assert.rejects(recoverMismatchedArchive({ ...input, digest: '0'.repeat(64), apply: true }), /reviewed policy/);
+  assert.equal(transactions.length, 0);
+  assert.equal(calls.length, 0);
+
+  inventory = [rows[0], { ...rows[1], has_receipt: true }];
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true }), /reviewed scope/);
+  assert.equal(calls.length, 0);
+  inventory = rows;
+  history = [{ guid }];
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true }), /available in fresh history/);
+  assert.ok(transactions.every(({ options }) => options.readOnly));
+
+  history = [];
+  const preview = await recoverMismatchedArchive({ ...input, apply: false });
+  assert.equal(preview.absence_snapshot_sha256, digest);
+  assert.equal(preview.archived, undefined);
+  assert.ok(transactions.every(({ options }) => options.readOnly));
+
+  const result = await recoverMismatchedArchive({ ...input, apply: true });
+  assert.equal(result.archived, 2);
+  assert.ok(!JSON.stringify(result).includes(guid));
+  const { queries, options } = transactions.at(-1);
+  assert.equal(options.isolationLevel, 'Serializable');
+  assert.match(queries[0].statement, /^SET LOCAL lock_timeout/);
+  assert.match(queries[1].statement, /^SET LOCAL statement_timeout/);
+  assert.match(queries[2].statement, /^LOCK TABLE.*ACCESS EXCLUSIVE MODE/s);
+  assert.match(queries[3].statement, /ALTER TABLE public.webhook_redelivery_archive/);
+  assert.match(queries[4].statement, /CREATE OR REPLACE FUNCTION pg_temp/);
+  assert.deepEqual(JSON.parse(queries[5].values[0]), rows);
+  assert.equal(JSON.parse(queries[5].values[1]).approval, policy.approvalUrl);
+  assert.equal(JSON.parse(queries[5].values[1]).operator_id, '42');
+  assert.equal(queries[5].values[2], timestamp);
 });

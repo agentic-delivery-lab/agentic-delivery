@@ -11,6 +11,13 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Allow #60 operators to check exhausted webhook deliveries against GitHub
+  history without exposing delivery IDs or changing the recovery queue.
+  The inspection reports why records were excluded from the history check.
+  A separate read-only mode checks both attempts when their delivery IDs differ.
+  An operator can preview the approved two-record archive and apply it after
+  the owner authorization is recorded and the absence checks pass again.
+
 - Prepare a read-only lookup for an existing operation allowance using trusted
   identity inputs and a live attributed receipt. A match does not restore a
   session or authorize execution; durable recovery and runtime admission remain
