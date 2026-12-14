@@ -349,6 +349,21 @@ test('field audit stops and revokes the first token when catalog or canary basel
   }
 });
 
+test('field audit stops before the next canary when the first repository scope is unavailable', async () => {
+  for (const status of [403, 404]) {
+    const { collect, calls } = harness({ fieldMode: true, change: (request, data) =>
+      request.route === '/repos/agentic-delivery-lab/agentic-delivery/installation'
+        ? new Response('{}', { status }) : data });
+    const result = await collect();
+    assert.equal(result.status, 'held');
+    assert.equal(result.repositories[0].reason, `github-http-${status}`);
+    assert.equal(result.repositories[0].status, 'unverified');
+    assert.equal(result.repositories[1].status, 'not-queried');
+    assert.equal(calls.filter(({ route }) => route.endsWith('/access_tokens')).length, 0);
+    assert.equal(result.installationTokenCleanupConfirmed, true);
+  }
+});
+
 test('field audit redacts invalid protected binding input before making requests', async () => {
   const { collect, calls } = harness({ fieldMode: true });
   await assert.rejects(collect({ env: environment({

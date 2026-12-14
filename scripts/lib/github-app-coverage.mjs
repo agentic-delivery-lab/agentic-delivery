@@ -284,7 +284,7 @@ export async function collectGithubAppCoverage({ env = process.env, fetchImpl = 
       row.status = 'verified';
     } catch (error) {
       row.status = 'unverified'; row.reason = safeReason(error);
-      fatal = phase !== 'lookup' || ![403, 404].includes(error?.status);
+      fatal = fieldMode || phase !== 'lookup' || ![403, 404].includes(error?.status);
     } finally {
       const revoked = await provider.revoke();
       row.installationTokenRevoked = revoked;
