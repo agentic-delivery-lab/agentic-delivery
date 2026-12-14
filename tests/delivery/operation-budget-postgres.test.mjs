@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { OperationBudgetStore } from '../../scripts/lib/operation-budget-store.mjs';
 import { NeonReplayStore } from '../../scripts/lib/neon-replay-store.mjs';
 
@@ -38,6 +39,29 @@ const client = { query:async (statement,values) => {
     [columns[index], /^(model_turns|validation_attempts|controller_attempts)$/.test(columns[index]) ? Number(value) : value])));
 } };
 const key = (value) => createHash('sha256').update(value).digest('hex');
+
+async function holdFixtureTransaction(t, statements) {
+  const marker = 100000 + Math.floor(Math.random() * 1000000000);
+  const args = ['-X','-q','-v','ON_ERROR_STOP=1'];
+  if (socket) args.push('-h',socket,'-U','adl_fixture','-d','postgres'); else args.push('--dbname',databaseUrl);
+  const child = spawn('psql',args,{stdio:['pipe','ignore','pipe']});
+  let diagnostic = '';
+  child.stderr.on('data', chunk => { diagnostic += chunk.toString(); });
+  const finished = new Promise((resolve,reject) => {
+    child.once('error',reject);
+    child.once('close',code => code === 0 ? resolve() : reject(new Error(`Fixture transaction failed: ${diagnostic}`)));
+  });
+  // Avoid unhandled rejection while waiting for the advisory-lock handshake.
+  finished.catch(() => {});
+  t.after(async () => { if (child.exitCode === null) child.kill(); await finished.catch(() => {}); });
+  child.stdin.end(`BEGIN; ${statements} SELECT pg_advisory_xact_lock(${marker}); SELECT pg_sleep(4); COMMIT;`);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const result = await databaseQuery(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=${marker} AND granted)`);
+    if (result.split(/\r?\n/).at(-1) === 't') return {finished};
+    await delay(50);
+  }
+  throw new Error('Fixture transaction did not acquire its locks.');
+}
 
 async function migrateBudgetFixture() {
   const migrations = new URL('../../api/github/migrations/',import.meta.url);
