@@ -307,6 +307,33 @@ jobs:
           CONTROL_PLANE_COMMIT: ${{ steps.invocation.outputs.controller_commit || steps.participant.outputs.controller_commit }}
         run: GITHUB_EVENT_PATH="$CONTROLLER_EVENT_PATH" GITHUB_EVENT_NAME="$CONTROLLER_EVENT_NAME" GITHUB_TRIGGERING_ACTOR="$CONTROLLER_TRIGGERING_ACTOR" node scripts/issue-intake.mjs
 
+      - name: Summarize read-only issue classification
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.force_read_only && steps.intake.outcome == 'success' }}
+        env:
+          CLASSIFIED_ROUTE: ${{ steps.intake.outputs.route }}
+          READ_ONLY_RUN: ${{ steps.intake-policy.outputs.read_only_run }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFile } from 'node:fs/promises';
+
+          const route = process.env.CLASSIFIED_ROUTE ?? '';
+          const readOnlyRun = process.env.READ_ONLY_RUN ?? '';
+          if (!/^[a-z][a-z0-9_-]{0,31}$/.test(route) || readOnlyRun !== 'true') {
+            throw new Error('The read-only classification result is invalid.');
+          }
+
+          const outcome = { route, read_only_run: true };
+          console.log(`read_only_classification=${JSON.stringify(outcome)}`);
+          const summary = [
+            '### Read-only issue classification',
+            '',
+            `- Route: \`${route}\``,
+            `- Read-only run: \`${outcome.read_only_run}\``,
+            '',
+          ].join('\n');
+          await appendFile(process.env.GITHUB_STEP_SUMMARY, summary);
+          JS
+
   deliver:
     needs: classify
     if: >-

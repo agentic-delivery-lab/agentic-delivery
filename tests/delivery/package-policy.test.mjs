@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -202,7 +202,9 @@ test('allows a mature direct dependency from a local registry', async (t) => {
     const result = await runPnpm(repositoryRoot, registry.url, ['install']);
 
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stdout, /mature-direct/);
+    const installed = JSON.parse(await readFile(path.join(repositoryRoot, 'node_modules/mature-direct/package.json'), 'utf8'));
+    assert.equal(installed.name, 'mature-direct');
+    assert.equal(installed.version, '1.0.0');
   });
 });
 

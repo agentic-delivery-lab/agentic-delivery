@@ -11,6 +11,10 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Show the validated route and read-only status from successful manual #60
+  classification runs in a sanitized Actions step summary. No issue content is
+  included.
+
 - Allow the designated operator to verify the App's issue-field reads on the
   two closed #60 canary issues with temporary, repository-scoped read tokens.
   Stop before the second canary if the first repository scope is unavailable.
