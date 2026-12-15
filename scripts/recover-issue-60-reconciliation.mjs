@@ -74,10 +74,10 @@ const RECOVERY_APP_ID = 5011055;
 const RECOVERY_ORGANIZATION_ID = 327861320;
 const MISMATCHED_ARCHIVE_POLICY = {
   snapshotSha256: 'ff79c53c5cbfd8147922361db743a0933a615bbba714e9149fde945b85eb4382',
-  inspectionRunId: '49169032379',
+  inspectionRunId: '49645495634',
   // Set through review only after the owner authorizes these two records.
-  approvalUrl: null,
-  operatorId: null,
+  approvalCommentId: '7749530150',
+  operatorId: '14937399',
 };
 
 async function verifyRecoveryInstallation(env, jwt, fetchImpl) {
@@ -217,9 +217,9 @@ export async function recoverMismatchedArchive({ sql, env, fetchImpl, digest, ap
     throw new Error('The recovery snapshot does not match the reviewed policy.');
   }
   const sourceIssue = `https://github.com/${env.GITHUB_REPOSITORY}/issues/60`;
+  const approvalUrl = `${sourceIssue}#issuecomment-${policy.approvalCommentId ?? ''}`;
   if (apply && (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(env.GITHUB_REPOSITORY ?? '')
-    || !policy.approvalUrl?.startsWith(`${sourceIssue}#issuecomment-`)
-    || !/^[1-9][0-9]*$/.test(policy.approvalUrl.slice(`${sourceIssue}#issuecomment-`.length))
+    || !/^[1-9][0-9]*$/.test(policy.approvalCommentId ?? '')
     || !/^[1-9][0-9]*$/.test(env.GITHUB_ACTOR_ID ?? '') || env.GITHUB_ACTOR_ID !== policy.operatorId
     || env.GITHUB_RUN_ATTEMPT !== '1' || !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? '')
     || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? '') || !/^[a-zA-Z0-9-]+$/.test(env.GITHUB_ACTOR ?? ''))) {
@@ -244,7 +244,7 @@ export async function recoverMismatchedArchive({ sql, env, fetchImpl, digest, ap
   const operation = await readFile(new URL('./issue-60-archive-mismatched-attempts.sql', import.meta.url), 'utf8');
   const evidence = JSON.stringify({ operator: env.GITHUB_ACTOR, operator_id: env.GITHUB_ACTOR_ID,
     run_id: env.GITHUB_RUN_ID, commit: env.GITHUB_SHA,
-    source_issue: sourceIssue, approval: policy.approvalUrl,
+    source_issue: sourceIssue, approval: approvalUrl,
     initial_inspection_run_id: policy.inspectionRunId, snapshot_sha256: digest,
     history_pages: summary.history_pages, history_captured_at: summary.history_captured_at });
 
