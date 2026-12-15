@@ -21,6 +21,14 @@ test('active-time migration keeps the segment and its exact receipt fence durabl
   assert.match(migration, /active_time_started_at IS NOT NULL/);
   assert.match(migration, /active_time_spent_ms IS NOT NULL/);
   assert.doesNotMatch(migration, /DELETE FROM public\.delivery_operation_budgets/i);
+  const ownerMigration = await readFile(new URL('../../api/github/migrations/0012-operation-execution-owner.sql', import.meta.url), 'utf8');
+  assert.match(ownerMigration, /CREATE TABLE IF NOT EXISTS public\.delivery_operation_execution_owners/);
+  assert.match(ownerMigration, /owner_key = 'factory-account'/);
+  assert.match(ownerMigration, /active_time_request_key text/);
+  assert.match(ownerMigration, /active_time_started_at timestamptz/);
+  assert.match(ownerMigration, /active_time_request_key IS NOT NULL AND active_time_request_key ~/);
+  assert.match(ownerMigration, /PRIMARY KEY/);
+  assert.doesNotMatch(ownerMigration, /expires_at|DELETE FROM public\.delivery_operation_execution_owners/i);
 });
 
 test('unknown consumption or unsupported resources hold before reaching storage', async () => {
@@ -50,6 +58,9 @@ test('active-time admission binds one live owner before execution', async () => 
   assert.match(calls[0].statement, /active_time_started_at IS NULL/);
   assert.match(calls[0].statement, /active_time_receipt_replay_key = \$8/);
   assert.match(calls[0].statement, /active_time_lease_token = \$9/);
+  assert.match(calls[0].statement, /delivery_operation_execution_owners/);
+  assert.match(calls[0].statement, /FOR UPDATE OF b,e/);
+  assert.match(calls[0].statement, /e\.active_time_request_key IS NULL/);
   assert.match(calls[0].statement, /b\.controller_attempts < 8/);
   assert.match(calls[0].statement, /r\.lease_expires_at > clock_timestamp\(\)/);
   assert.equal(calls[0].values.at(-1), 'e'.repeat(64));
@@ -72,6 +83,79 @@ test('resource reservations require the exact active-time owner and positive dat
   assert.match(statement, /active_time_owner_run_attempt = \$11::integer/);
   assert.match(statement, /clock_timestamp\(\) >= b\.active_time_started_at/);
   assert.match(statement, /active_time_spent_ms \+ FLOOR\(EXTRACT\(EPOCH FROM \(clock_timestamp\(\) - b\.active_time_started_at\)\) \* 1000\)::bigint < 1800000/);
+  assert.match(statement, /delivery_operation_execution_owners/);
+});
+
+test('durable execution ownership is exclusive and release requires clean shutdown and revocation', async () => {
+  const calls = [];
+  const ownership = { owner_key:'factory-account', operation_id:scope.operationId };
+  const store = new OperationBudgetStore({ client:{ query:async (statement, values) => {
+    calls.push({ statement, values });
+    return [ownership];
+  } } });
+  assert.deepEqual(await store.claimExecutionOwnership(scope,fence),{allowed:true,ownership});
+  assert.match(calls[0].statement,/ON CONFLICT \(owner_key\) DO NOTHING/);
+  assert.match(calls[0].statement,/FOR UPDATE/);
+  assert.match(calls[0].statement,/r\.lease_expires_at > clock_timestamp\(\)/);
+  await assert.rejects(() => store.releaseExecutionOwnership(scope,fence,{shutdownConfirmed:false,tokenRevocationConfirmed:true}),/unconfirmed/);
+  await assert.rejects(() => store.releaseExecutionOwnership(scope,fence,{shutdownConfirmed:true,tokenRevocationConfirmed:false}),/unconfirmed/);
+  assert.equal(calls.length,1);
+  assert.deepEqual(await store.releaseExecutionOwnership(scope,fence,{shutdownConfirmed:true,tokenRevocationConfirmed:true}),
+    {released:true,operationId:scope.operationId,reconciled:false});
+  assert.match(calls[1].statement,/active_time_started_at IS NULL/);
+  assert.match(calls[1].statement,/delivery_operation_execution_owners/);
+  assert.equal(calls[1].values[7],fence.replayKey);
+});
+
+test('lost execution-owner release response succeeds only after settled-budget readback', async () => {
+  const statements = [];
+  const store = new OperationBudgetStore({ client:{ query:async (statement) => {
+    statements.push(statement);
+    if (statements.length === 1) throw new Error('Fixture response lost after delete commit');
+    return [{operation_id:scope.operationId,active_time_spent_ms:12,active_time_started_at:null,owner_operation_id:null}];
+  } } });
+  assert.deepEqual(await store.releaseExecutionOwnership(scope,fence,
+    {shutdownConfirmed:true,tokenRevocationConfirmed:true}),
+  {released:true,operationId:scope.operationId,reconciled:true});
+  assert.match(statements[0],/^DELETE FROM public\.delivery_operation_execution_owners/);
+  assert.match(statements[1],/^SELECT b\.operation_id/);
+
+  const stillOwned = new OperationBudgetStore({ client:{ query:async (statement) => {
+    if (statement.startsWith('DELETE FROM')) throw new Error('Fixture response lost');
+    return [{operation_id:scope.operationId,active_time_spent_ms:12,active_time_started_at:null,
+      owner_operation_id:scope.operationId}];
+  } } });
+  await assert.rejects(() => stillOwned.releaseExecutionOwnership(scope,fence,
+    {shutdownConfirmed:true,tokenRevocationConfirmed:true}),/release is uncertain/);
+});
+
+test('renewed-fence recovery settles once and transfers only after shutdown and revocation', async () => {
+  const calls = [];
+  const ownership = { owner_key:'factory-account', operation_id:scope.operationId, active_time_spent_ms:901 };
+  const store = new OperationBudgetStore({ client:{ query:async (statement, values) => {
+    calls.push({ statement, values });
+    return [ownership];
+  } } });
+  const identity = {...scope};
+  delete identity.operationId;
+  const renewedFence = { replayKey:'fixture:renewed-operation', leaseToken:'124:2', workflowRunId:'124', workflowRunAttempt:2 };
+  await assert.rejects(() => store.recoverExecutionOwnership(identity,renewedFence,{shutdownConfirmed:false,tokenRevocationConfirmed:true}),/unconfirmed/);
+  await assert.rejects(() => store.recoverExecutionOwnership(identity,renewedFence,{shutdownConfirmed:true,tokenRevocationConfirmed:false}),/unconfirmed/);
+  assert.equal(calls.length,0);
+  assert.deepEqual(await store.recoverExecutionOwnership(identity,renewedFence,{shutdownConfirmed:true,tokenRevocationConfirmed:true}),
+    {allowed:true,ownership});
+  assert.match(calls[0].statement,/FOR UPDATE OF b,e/);
+  assert.match(calls[0].statement,/statement_timestamp\(\) - b\.active_time_started_at/);
+  assert.match(calls[0].statement,/b\.active_time_receipt_replay_key = e\.receipt_replay_key/);
+  assert.match(calls[0].statement,/b\.active_time_started_at = e\.active_time_started_at/);
+  assert.match(calls[0].statement,/e\.active_time_request_key ~/);
+  assert.match(calls[0].statement,/UPDATE public\.delivery_operation_execution_owners/);
+  assert.match(calls[0].statement,/receipt_replay_key = \$7, lease_token = \$8/);
+  assert.match(calls[0].statement,/r\.replay_key = \$7 AND r\.status = 'running'/);
+  assert.doesNotMatch(calls[0].statement,/DELETE FROM public\.delivery_operation_execution_owners/);
+  assert.deepEqual(calls[0].values,[identity.repositoryId,identity.issue,identity.controllerCommit,
+    identity.policySha256,identity.contextSha256,identity.runtimeSha256,renewedFence.replayKey,
+    renewedFence.leaseToken,renewedFence.workflowRunId,renewedFence.workflowRunAttempt]);
 });
 
 test('active-time read and settlement require the same live owner and confirmed shutdown', async () => {
@@ -87,6 +171,9 @@ test('active-time read and settlement require the same live owner and confirmed 
   assert.match(statements[0], /statement_timestamp\(\) >= b\.active_time_started_at/);
   assert.match(statements[0], /active_time_receipt_replay_key = \$8/);
   assert.match(statements[0], /active_time_lease_token = \$9/);
+  assert.match(statements[0], /delivery_operation_execution_owners/);
+  assert.match(statements[0], /e\.active_time_started_at = b\.active_time_started_at/);
+  assert.match(statements[0], /e\.active_time_request_key ~/);
   await assert.rejects(() => store.settleActiveTime(scope, fence, { shutdownConfirmed: false }), /shutdown is unconfirmed/);
   assert.equal(calls, 1);
   const settled = await store.settleActiveTime(scope, fence, { shutdownConfirmed: true });
@@ -94,6 +181,7 @@ test('active-time read and settlement require the same live owner and confirmed 
   assert.match(statements[1], /statement_timestamp\(\) >= b\.active_time_started_at/);
   assert.match(statements[1], /active_time_receipt_replay_key = \$8/);
   assert.match(statements[1], /active_time_lease_token = \$9/);
+  assert.match(statements[1], /delivery_operation_execution_owners/);
   assert.equal(calls, 2);
 });
 

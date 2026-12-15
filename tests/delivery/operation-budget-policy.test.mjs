@@ -8,7 +8,7 @@ import { currentOperationPolicyReference, INITIAL_OPERATION_LIMITS, matchesCurre
 
 test('the proposal reference survives serialization without becoming approval', () => {
   const reference = currentOperationPolicyReference();
-  assert.equal(reference.version, '1.0.0-proposed.4');
+  assert.equal(reference.version, '1.0.0-proposed.5');
   assert.equal(Object.hasOwn(INITIAL_OPERATION_LIMITS, 'toolInvocations'), false);
   assert.equal(Object.hasOwn(INITIAL_OPERATION_LIMITS, 'transportAttempts'), false);
   assert.equal(INITIAL_OPERATION_LIMITS.controllerAttempts, 8);
@@ -39,6 +39,7 @@ for (const [name, changedFile, before, after] of [
       'scripts/lib/operation-active-time.mjs', 'scripts/lib/operation-budget-policy.mjs',
       'scripts/lib/operation-budget-store.mjs', 'api/github/migrations/0009-operation-resource-budgets.sql',
       'api/github/migrations/0011-operation-active-time.sql',
+      'api/github/migrations/0012-operation-execution-owner.sql',
     ]) {
       const destination = path.join(root, file);
       await mkdir(path.dirname(destination), { recursive: true });

@@ -28,11 +28,12 @@ const implementations = [
   'scripts/lib/operation-budget-store.mjs',
   'api/github/migrations/0009-operation-resource-budgets.sql',
   'api/github/migrations/0011-operation-active-time.sql',
+  'api/github/migrations/0012-operation-execution-owner.sql',
   'scripts/lib/operation-budget-policy.mjs',
 ].map((file) => ({ file, sha256: createHash('sha256').update(readFileSync(path.join(sourceRoot, file))).digest('hex') }));
 const reference = Object.freeze({
   id: 'factory-initial-operation-budget',
-  version: '1.0.0-proposed.4',
+  version: '1.0.0-proposed.5',
   sha256: createHash('sha256').update(JSON.stringify({ status: 'proposed', limits: INITIAL_OPERATION_LIMITS, implementations })).digest('hex'),
 });
 

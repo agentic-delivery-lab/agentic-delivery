@@ -44,7 +44,40 @@ async function migrateBudgetFixture() {
   for (const file of (await readdir(migrations)).filter((name) => name.endsWith('.sql')).sort()) await databaseQuery(await readFile(new URL(file,migrations),'utf8'));
   await databaseQuery(await readFile(new URL('0009-operation-resource-budgets.sql',migrations),'utf8'));
   await databaseQuery(await readFile(new URL('0011-operation-active-time.sql',migrations),'utf8'));
+  await databaseQuery(await readFile(new URL('0012-operation-execution-owner.sql',migrations),'utf8'));
 }
+
+test('real PostgreSQL execution-owner check rejects either partial active-segment pair', {skip:!enabled}, async () => {
+  await migrateBudgetFixture();
+  const scope = {operationId:randomUUID(),repositoryId:'101',issue:7235,controllerCommit:'a'.repeat(40),
+    policySha256:'b'.repeat(64),contextSha256:'c'.repeat(64),runtimeSha256:'d'.repeat(64)};
+  const fence = {replayKey:'budget-owner-check:'+randomUUID(),leaseToken:'723:1',workflowRunId:'723',workflowRunAttempt:1};
+  await databaseQuery("INSERT INTO public.webhook_controller_receipts " +
+    "(replay_key,status,lease_token,lease_expires_at,expires_at,origin_repository,origin_repository_id," +
+    "source_issue_number,controller_commit,workflow_run_id,workflow_run_attempt) " +
+    "VALUES ($1,'running',$2,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '1 day'," +
+    "'fixture/owner-check',$3::bigint,$4::integer,$5,$6,$7::integer)",
+  [fence.replayKey,fence.leaseToken,scope.repositoryId,scope.issue,scope.controllerCommit,fence.workflowRunId,fence.workflowRunAttempt]);
+  const store = new OperationBudgetStore({client});
+  await store.initialize(scope,{model:0,validation:0,controller:0,activeTimeMs:0},fence);
+  const partialOwner = "INSERT INTO public.delivery_operation_execution_owners " +
+    "(owner_key,operation_id,origin_repository_id,source_issue_number,receipt_replay_key,lease_token," +
+    "workflow_run_id,workflow_run_attempt,active_time_request_key,active_time_started_at) ";
+  const checkViolation = (error) => {
+    assert.match(String(error.stderr ?? '')+' '+String(error.message),/violates check constraint/i);
+    return true;
+  };
+  try {
+    await assert.rejects(databaseQuery(partialOwner +
+      "VALUES ('factory-account',$1::uuid,$2::bigint,$3::integer,$4,$5,$6,$7::integer,NULL,clock_timestamp())",
+    [scope.operationId,scope.repositoryId,scope.issue,fence.replayKey,fence.leaseToken,fence.workflowRunId,fence.workflowRunAttempt]),checkViolation);
+    await assert.rejects(databaseQuery(partialOwner +
+      "VALUES ('factory-account',$1::uuid,$2::bigint,$3::integer,$4,$5,$6,$7::integer,$8,NULL)",
+    [scope.operationId,scope.repositoryId,scope.issue,fence.replayKey,fence.leaseToken,fence.workflowRunId,fence.workflowRunAttempt,key('owner-check')]),checkViolation);
+  } finally {
+    await databaseQuery("DELETE FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid",[scope.operationId]);
+  }
+});
 
 test('real PostgreSQL budgets fence origin/attempt, serialize limits and survive duplicate/restarted calls', {skip:!enabled}, async () => {
   await migrateBudgetFixture();
@@ -54,13 +87,21 @@ test('real PostgreSQL budgets fence origin/attempt, serialize limits and survive
   const store = new OperationBudgetStore({client});
   const consumed = {model:0,validation:0,controller:0,activeTimeMs:0};
   await store.initialize(scope,consumed,fence);
+  assert.equal((await store.claimExecutionOwnership(scope,fence)).allowed,true);
+  assert.deepEqual(await store.claimExecutionOwnership(scope,fence),{allowed:false});
   assert.equal((await store.reserve(scope,'model',key('before-active-owner'),fence)).allowed,false);
   assert.equal((await store.startActiveTime(scope,key('initial-active-owner'),fence)).allowed,true);
   assert.equal((await store.reserve({...scope,repositoryId:'102'},'controller',key('wrong-origin'),fence)).allowed,false);
   assert.equal((await store.reserve(scope,'controller',key('wrong-attempt'),{...fence,workflowRunAttempt:2,leaseToken:'123:2'})).allowed,false);
   const wrongOwner = {replayKey:`budget-wrong-owner:${randomUUID()}`,leaseToken:'124:1',workflowRunId:'124',workflowRunAttempt:1};
   await databaseQuery(`INSERT INTO public.webhook_controller_receipts(replay_key,status,lease_token,lease_expires_at,expires_at,origin_repository,origin_repository_id,source_issue_number,controller_commit,workflow_run_id,workflow_run_attempt) VALUES ($1,'running',$2,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '1 day','fixture/repo',$3::bigint,$4::integer,$5,$6,$7::integer)`,[wrongOwner.replayKey,wrongOwner.leaseToken,scope.repositoryId,scope.issue,scope.controllerCommit,wrongOwner.workflowRunId,wrongOwner.workflowRunAttempt]);
+  assert.deepEqual(await store.claimExecutionOwnership(scope,wrongOwner),{allowed:false});
   assert.equal((await store.reserve(scope,'model',key('wrong-active-owner'),wrongOwner)).allowed,false);
+  const concurrentScope = {...scope,operationId:randomUUID(),repositoryId:'102',issue:7002};
+  const concurrentFence = {replayKey:`budget-concurrent-owner:${randomUUID()}`,leaseToken:'125:1',workflowRunId:'125',workflowRunAttempt:1};
+  await databaseQuery(`INSERT INTO public.webhook_controller_receipts(replay_key,status,lease_token,lease_expires_at,expires_at,origin_repository,origin_repository_id,source_issue_number,controller_commit,workflow_run_id,workflow_run_attempt) VALUES ($1,'running',$2,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '1 day','fixture/repo-2',$3::bigint,$4::integer,$5,$6,$7::integer)`,[concurrentFence.replayKey,concurrentFence.leaseToken,concurrentScope.repositoryId,concurrentScope.issue,concurrentScope.controllerCommit,concurrentFence.workflowRunId,concurrentFence.workflowRunAttempt]);
+  await store.initialize(concurrentScope,consumed,concurrentFence);
+  assert.deepEqual(await store.claimExecutionOwnership(concurrentScope,concurrentFence),{allowed:false});
   const attempts = [];
   for (let offset=0; offset<12; offset+=4) attempts.push(...await Promise.all(
     Array.from({length:Math.min(4,12-offset)},(_,i) => store.reserve(scope,'controller',key(`controller-${offset+i}`),fence))));
@@ -92,10 +133,17 @@ test('real PostgreSQL budgets fence origin/attempt, serialize limits and survive
     for (let i=0;i<remaining;i++) assert.equal((await restarted.reserve(scope,resource,key(`${resource}-${i}`),fence)).allowed,true);
     assert.equal((await restarted.reserve(scope,resource,key(`${resource}-over`),fence)).allowed,false);
   }
-  await databaseQuery(`UPDATE public.delivery_operation_budgets
-    SET active_time_started_at=clock_timestamp()-interval '30 minutes 1 millisecond'
-    WHERE operation_id=$1::uuid`,[scope.operationId]);
+  await databaseQuery(`WITH segment AS (
+      UPDATE public.delivery_operation_budgets
+      SET active_time_started_at=clock_timestamp()-interval '30 minutes 1 millisecond'
+      WHERE operation_id=$1::uuid
+      RETURNING operation_id,active_time_started_at
+    ) UPDATE public.delivery_operation_execution_owners AS e
+      SET active_time_started_at=segment.active_time_started_at
+      FROM segment WHERE e.operation_id=segment.operation_id`,[scope.operationId]);
   assert.equal((await restarted.reserve(scope,'model',key('after-active-time-deadline'),fence)).allowed,false);
+  await restarted.settleActiveTime(scope,fence,{shutdownConfirmed:true});
+  await restarted.releaseExecutionOwnership(scope,fence,{shutdownConfirmed:true,tokenRevocationConfirmed:true});
 });
 
 test('real PostgreSQL active time has fenced single-owner start and confirmed settlement', {skip:!enabled}, async () => {
@@ -106,6 +154,7 @@ test('real PostgreSQL active time has fenced single-owner start and confirmed se
   await databaseQuery(`INSERT INTO public.webhook_controller_receipts(replay_key,status,lease_token,lease_expires_at,expires_at,origin_repository,origin_repository_id,source_issue_number,controller_commit,workflow_run_id,workflow_run_attempt) VALUES ($1,'running',$2,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '1 day','fixture/repo',$3::bigint,$4::integer,$5,$6,$7::integer)`,[fence.replayKey,fence.leaseToken,scope.repositoryId,scope.issue,scope.controllerCommit,fence.workflowRunId,fence.workflowRunAttempt]);
   const store = new OperationBudgetStore({client});
   await store.initialize(scope,{model:0,validation:0,controller:0,activeTimeMs:0},fence);
+  assert.equal((await store.claimExecutionOwnership(scope,fence)).allowed,true);
   const starts = await Promise.all(['active-owner-a','active-owner-b'].map((name) =>
     store.startActiveTime(scope,key(name),fence)));
   assert.equal(starts.filter((value) => value.allowed).length,1);
@@ -139,17 +188,209 @@ test('real PostgreSQL active time has fenced single-owner start and confirmed se
   assert.deepEqual(await store.startActiveTime(scope,key('at-active-limit'),fence),{allowed:false});
   await databaseQuery(`UPDATE public.delivery_operation_budgets SET active_time_spent_ms=1800001 WHERE operation_id=$1::uuid`,[scope.operationId]);
   assert.deepEqual(await store.startActiveTime(scope,key('over-active-limit'),fence),{allowed:false});
-  await databaseQuery(`UPDATE public.delivery_operation_budgets
+  await databaseQuery(`WITH segment AS (
+      UPDATE public.delivery_operation_budgets
     SET active_time_spent_ms=0,active_time_started_at=clock_timestamp()-interval '30 minutes 1 millisecond',
         active_time_receipt_replay_key=$2,active_time_lease_token=$3,active_time_owner_run_id=$4,
         active_time_owner_run_attempt=$5::integer
-    WHERE operation_id=$1::uuid`,[scope.operationId,fence.replayKey,fence.leaseToken,fence.workflowRunId,fence.workflowRunAttempt]);
+      WHERE operation_id=$1::uuid
+      RETURNING operation_id,active_time_started_at
+    ) UPDATE public.delivery_operation_execution_owners AS e
+      SET active_time_request_key=$6,active_time_started_at=segment.active_time_started_at
+      FROM segment WHERE e.owner_key='factory-account' AND e.operation_id=segment.operation_id`,
+  [scope.operationId,fence.replayKey,fence.leaseToken,fence.workflowRunId,fence.workflowRunAttempt,key('overrun-segment')]);
   assert.equal((await store.reserve(scope,'validation',key('after-active-time-deadline'),fence)).allowed,false);
   const overrun = await store.settleActiveTime(scope,fence,{shutdownConfirmed:true});
   assert.ok(Number(overrun.active_time_spent_ms) > 1800000);
+  await store.releaseExecutionOwnership(scope,fence,{shutdownConfirmed:true,tokenRevocationConfirmed:true});
   await databaseQuery(`UPDATE public.delivery_operation_budgets SET active_time_spent_ms=NULL WHERE operation_id=$1::uuid`,[scope.operationId]);
   await assert.rejects(store.initialize(scope,{model:0,validation:0,controller:0,activeTimeMs:0},fence),/readmission/);
   assert.equal((await store.reserve(scope,'model',key('unknown-active-time'),fence)).allowed,false);
+});
+
+test('real PostgreSQL release cannot delete an owner while a concurrent start owns its active segment', {skip:!enabled}, async () => {
+  await migrateBudgetFixture();
+  const scope = {operationId:randomUUID(),repositoryId:'101',issue:7240,controllerCommit:'a'.repeat(40),
+    policySha256:'b'.repeat(64),contextSha256:'c'.repeat(64),runtimeSha256:'d'.repeat(64)};
+  const fence = {replayKey:`budget-start-release-race:${randomUUID()}`,leaseToken:'724:1',workflowRunId:'724',workflowRunAttempt:1};
+  await databaseQuery(`INSERT INTO public.webhook_controller_receipts
+    (replay_key,status,lease_token,lease_expires_at,expires_at,origin_repository,origin_repository_id,
+     source_issue_number,controller_commit,workflow_run_id,workflow_run_attempt)
+    VALUES ($1,'running',$2,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '1 day',
+     'fixture/start-release-race',$3::bigint,$4::integer,$5,$6,$7::integer)`,
+  [fence.replayKey,fence.leaseToken,scope.repositoryId,scope.issue,scope.controllerCommit,fence.workflowRunId,fence.workflowRunAttempt]);
+  const store = new OperationBudgetStore({client});
+  await store.initialize(scope,{model:0,validation:0,controller:0,activeTimeMs:0},fence);
+  assert.equal((await store.claimExecutionOwnership(scope,fence)).allowed,true);
+  const suffix = randomUUID().replaceAll('-','');
+  const triggerName = `operation_budget_start_race_${suffix}`;
+  const functionName = `${triggerName}_pause`;
+  await databaseQuery(`CREATE FUNCTION public.${functionName}() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      PERFORM pg_advisory_xact_lock(hashtext('adl-operation-budget-start-release-race'));
+      PERFORM pg_sleep(3);
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER ${triggerName} BEFORE UPDATE OF active_time_started_at
+    ON public.delivery_operation_budgets FOR EACH ROW
+    WHEN (OLD.operation_id = '${scope.operationId}'::uuid AND OLD.active_time_started_at IS NULL
+      AND NEW.active_time_started_at IS NOT NULL)
+    EXECUTE FUNCTION public.${functionName}()`);
+  try {
+    const requestKey = key('start-release-race');
+    const starting = store.startActiveTime(scope,requestKey,fence);
+    const startDeadline = Date.now()+5000;
+    let startEnteredTrigger = false;
+    while (Date.now()<startDeadline && !startEnteredTrigger) {
+      const state = await client.query("SELECT CASE WHEN pg_try_advisory_lock(hashtext($1)) " +
+        "THEN (pg_advisory_unlock(hashtext($1)) AND false) ELSE true END AS start_holds_lock",
+      ['adl-operation-budget-start-release-race']);
+      startEnteredTrigger = state[0]?.start_holds_lock === 't';
+      if (!startEnteredTrigger) await new Promise((resolve) => setTimeout(resolve,10));
+    }
+    assert.equal(startEnteredTrigger,true,'start query did not enter the synchronized trigger');
+    const releasing = store.releaseExecutionOwnership(scope,fence,
+      {shutdownConfirmed:true,tokenRevocationConfirmed:true})
+      .then(() => ({released:true}), (error) => ({released:false,error}));
+    const releaseDeadline = Date.now()+2000;
+    let releaseBlockedByStart = false;
+    while (Date.now()<releaseDeadline && !releaseBlockedByStart) {
+      // databaseQuery runs the DELETE through PREPARE/EXECUTE, so identify
+      // that blocked command by its unique receipt key.
+      const state = await client.query("SELECT COUNT(*) AS waiting FROM pg_stat_activity " +
+        "WHERE datname=current_database() AND usename=current_user " +
+        "AND position($1 in query)>0 AND wait_event_type='Lock'",
+      [fence.replayKey]);
+      releaseBlockedByStart = Number(state[0]?.waiting)>0;
+      if (!releaseBlockedByStart) await new Promise((resolve) => setTimeout(resolve,10));
+    }
+    assert.equal(releaseBlockedByStart,true,'release did not wait for the active start row lock');
+    const [started,release] = await Promise.all([starting,releasing]);
+    const readback = await client.query(`SELECT b.active_time_started_at AS budget_started_at,
+        e.active_time_started_at AS owner_started_at,e.active_time_request_key,e.operation_id AS owner_operation_id
+      FROM public.delivery_operation_budgets AS b
+      LEFT JOIN public.delivery_operation_execution_owners AS e ON e.owner_key='factory-account'
+      WHERE b.operation_id=$1::uuid`,[scope.operationId]);
+    assert.equal(readback.length,1);
+    if (started.allowed) {
+      assert.equal(readback[0].owner_operation_id,scope.operationId);
+      assert.equal(readback[0].owner_started_at,readback[0].budget_started_at);
+      assert.equal(readback[0].active_time_request_key,requestKey);
+      assert.equal(release.released,false);
+      assert.match(release.error.message,/release is uncertain/);
+    } else {
+      assert.equal(readback[0].budget_started_at,'');
+      assert.equal(readback[0].owner_operation_id,'');
+      assert.equal(release.released,true);
+    }
+  } finally {
+    try {
+      const state = await client.query(`SELECT b.active_time_started_at AS budget_started_at,
+          e.operation_id AS owner_operation_id
+        FROM public.delivery_operation_budgets AS b
+        LEFT JOIN public.delivery_operation_execution_owners AS e ON e.owner_key='factory-account'
+        WHERE b.operation_id=$1::uuid`,[scope.operationId]);
+      if (state.length === 1 && state[0].owner_operation_id === scope.operationId) {
+        if (state[0].budget_started_at) await store.settleActiveTime(scope,fence,{shutdownConfirmed:true});
+        await store.releaseExecutionOwnership(scope,fence,{shutdownConfirmed:true,tokenRevocationConfirmed:true});
+      }
+    } finally {
+      await databaseQuery(`DROP TRIGGER IF EXISTS ${triggerName} ON public.delivery_operation_budgets;
+        DROP FUNCTION IF EXISTS public.${functionName}()`);
+    }
+  }
+});
+
+test('real PostgreSQL ownership recovery settles an interrupted segment once under a renewed fence', {skip:!enabled}, async () => {
+  await migrateBudgetFixture();
+  const scope = {operationId:randomUUID(),repositoryId:'101',issue:7250,controllerCommit:'a'.repeat(40),
+    policySha256:'b'.repeat(64),contextSha256:'c'.repeat(64),runtimeSha256:'d'.repeat(64)};
+  const oldFence = {replayKey:`budget-recovery-old:${randomUUID()}`,leaseToken:'725:1',workflowRunId:'725',workflowRunAttempt:1};
+  const newFence = {replayKey:`budget-recovery-new:${randomUUID()}`,leaseToken:'726:2',workflowRunId:'726',workflowRunAttempt:2};
+  const zero = {model:0,validation:0,controller:0,activeTimeMs:0};
+  const {operationId,...identity} = scope;
+  async function insertReceipt(fence) {
+    await databaseQuery(`INSERT INTO public.webhook_controller_receipts
+      (replay_key,status,lease_token,lease_expires_at,expires_at,origin_repository,origin_repository_id,
+       source_issue_number,controller_commit,workflow_run_id,workflow_run_attempt)
+      VALUES ($1,'running',$2,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '1 day',
+       'fixture/recovery',$3::bigint,$4::integer,$5,$6,$7::integer)`,
+    [fence.replayKey,fence.leaseToken,scope.repositoryId,scope.issue,scope.controllerCommit,fence.workflowRunId,fence.workflowRunAttempt]);
+  }
+  await insertReceipt(oldFence);
+  const store = new OperationBudgetStore({client});
+  await store.initialize(scope,zero,oldFence);
+  assert.equal((await store.claimExecutionOwnership(scope,oldFence)).allowed,true);
+  assert.equal((await store.startActiveTime(scope,key('recovery-old-segment'),oldFence)).allowed,true);
+  await databaseQuery("UPDATE public.delivery_operation_execution_owners " +
+    "SET active_time_started_at=active_time_started_at+interval '1 millisecond' " +
+    "WHERE owner_key='factory-account' AND operation_id=$1::uuid",[operationId]);
+  await assert.rejects(store.remainingActiveTime(scope,oldFence),/requires readmission/);
+  await databaseQuery("UPDATE public.delivery_operation_execution_owners AS e " +
+    "SET active_time_started_at=b.active_time_started_at " +
+    "FROM public.delivery_operation_budgets AS b " +
+    "WHERE e.owner_key='factory-account' AND e.operation_id=b.operation_id AND e.operation_id=$1::uuid",
+  [operationId]);
+  assert.equal((await store.recoverExecutionOwnership(identity,oldFence,
+    {shutdownConfirmed:true,tokenRevocationConfirmed:true})).allowed,false);
+  await new Promise((resolve) => setTimeout(resolve,20));
+  await databaseQuery(`UPDATE public.webhook_controller_receipts
+    SET lease_expires_at=clock_timestamp()-interval '1 second',expires_at=clock_timestamp()-interval '1 second'
+    WHERE replay_key=$1`,[oldFence.replayKey]);
+  await insertReceipt(newFence);
+  assert.equal((await store.recoverExecutionOwnership({...identity,runtimeSha256:'e'.repeat(64)},newFence,
+    {shutdownConfirmed:true,tokenRevocationConfirmed:true})).allowed,false);
+  await databaseQuery("UPDATE public.delivery_operation_execution_owners " +
+    "SET active_time_started_at=active_time_started_at+interval '1 millisecond' " +
+    "WHERE owner_key='factory-account' AND operation_id=$1::uuid",[operationId]);
+  assert.equal((await store.recoverExecutionOwnership(identity,newFence,
+    {shutdownConfirmed:true,tokenRevocationConfirmed:true})).allowed,false);
+  await databaseQuery("UPDATE public.delivery_operation_execution_owners AS e " +
+    "SET active_time_started_at=b.active_time_started_at " +
+    "FROM public.delivery_operation_budgets AS b " +
+    "WHERE e.owner_key='factory-account' AND e.operation_id=b.operation_id AND e.operation_id=$1::uuid",
+  [operationId]);
+
+  const uncertain = new OperationBudgetStore({client:{query:async (statement,values) => {
+    await client.query(statement,values);
+    throw new Error('Fixture response lost after ownership recovery');
+  }} });
+  await assert.rejects(uncertain.recoverExecutionOwnership(identity,newFence,
+    {shutdownConfirmed:true,tokenRevocationConfirmed:true}),/uncertain/);
+  const recovered = await store.recoverExecutionOwnership(identity,newFence,
+    {shutdownConfirmed:true,tokenRevocationConfirmed:true});
+  assert.equal(recovered.allowed,true);
+  const settledMs = Number(recovered.ownership.active_time_spent_ms);
+  assert.ok(settledMs > 0);
+  const replayed = await store.recoverExecutionOwnership(identity,newFence,
+    {shutdownConfirmed:true,tokenRevocationConfirmed:true});
+  assert.equal(Number(replayed.ownership.active_time_spent_ms),settledMs);
+  const ownerReadback = await client.query(`SELECT e.receipt_replay_key,e.lease_token,e.workflow_run_id,
+      e.workflow_run_attempt,e.active_time_request_key,b.active_time_started_at,b.active_time_spent_ms
+    FROM public.delivery_operation_execution_owners AS e
+    JOIN public.delivery_operation_budgets AS b USING (operation_id)
+    WHERE e.owner_key='factory-account' AND e.operation_id=$1::uuid`,[operationId]);
+  assert.equal(ownerReadback.length,1);
+  assert.equal(ownerReadback[0].receipt_replay_key,newFence.replayKey);
+  assert.equal(ownerReadback[0].lease_token,newFence.leaseToken);
+  assert.equal(ownerReadback[0].workflow_run_id,newFence.workflowRunId);
+  assert.equal(Number(ownerReadback[0].workflow_run_attempt),newFence.workflowRunAttempt);
+  assert.equal(ownerReadback[0].active_time_request_key,'');
+  assert.equal(ownerReadback[0].active_time_started_at,'');
+  assert.equal(Number(ownerReadback[0].active_time_spent_ms),settledMs);
+  assert.equal((await store.startActiveTime(scope,key('old-fence-after-recovery'),oldFence)).allowed,false);
+  assert.equal((await store.startActiveTime(scope,key('new-fence-after-recovery'),newFence)).allowed,true);
+  await store.settleActiveTime(scope,newFence,{shutdownConfirmed:true});
+  const lostReleaseResponse = new OperationBudgetStore({client:{query:async (statement,values) => {
+    const result = await client.query(statement,values);
+    if (statement.startsWith('DELETE FROM public.delivery_operation_execution_owners')) {
+      throw new Error('Fixture response lost after owner deletion');
+    }
+    return result;
+  }}});
+  assert.deepEqual(await lostReleaseResponse.releaseExecutionOwnership(scope,newFence,
+    {shutdownConfirmed:true,tokenRevocationConfirmed:true}),
+  {released:true,operationId:scope.operationId,reconciled:true});
 });
 
 for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-and-recreate'].entries()) {
@@ -172,6 +413,7 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
     await admitFence(oldFence);
     const store = new OperationBudgetStore({client});
     await store.initialize(scope,zero,oldFence);
+    assert.equal((await store.claimExecutionOwnership(scope,oldFence)).allowed,true);
     assert.equal((await store.startActiveTime(scope,key('first-active-segment'),oldFence)).allowed,true);
     for (const [index,resource] of ['model','validation','controller','controller'].entries()) {
       assert.equal((await store.reserve(scope,resource,key(`before-${index}`),oldFence)).allowed,true);
@@ -182,6 +424,7 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
     const settled = await store.settleActiveTime(scope,oldFence,{shutdownConfirmed:true});
     const settledActiveTimeMs = Number(settled.active_time_spent_ms);
     assert.ok(settledActiveTimeMs > 0);
+    await store.releaseExecutionOwnership(scope,oldFence,{shutdownConfirmed:true,tokenRevocationConfirmed:true});
     const {operationId, ...recoveryScope} = scope;
     const observed = await store.observeForRecovery(recoveryScope,oldFence);
     assert.equal(observed.operation_id,operationId);
@@ -218,6 +461,7 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
     const restarted = new OperationBudgetStore({client});
     await assert.rejects(restarted.initialize({...scope,operationId:randomUUID()},zero,nextFence),/readmission/);
     const retained = await restarted.initialize(scope,zero,nextFence);
+    assert.equal((await restarted.claimExecutionOwnership(scope,nextFence)).allowed,true);
     const recoveredObservation = await restarted.observeForRecovery(recoveryScope,nextFence);
     assert.equal(recoveredObservation.operation_id,operationId);
     assert.equal(retained.operation_id,scope.operationId);
@@ -234,5 +478,7 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
     }
     const exhausted = await restarted.initialize(scope,zero,nextFence);
     assert.equal(exhausted.model_turns,8);assert.equal(exhausted.validation_attempts,3);assert.equal(exhausted.controller_attempts,8);
+    await restarted.settleActiveTime(scope,nextFence,{shutdownConfirmed:true});
+    await restarted.releaseExecutionOwnership(scope,nextFence,{shutdownConfirmed:true,tokenRevocationConfirmed:true});
   });
 }

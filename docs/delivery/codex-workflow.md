@@ -575,8 +575,9 @@ operator inspection. Older state without policy identity or consumption evidence
 is held for owner inspection. A source snapshot cannot substitute for those
 records or replenish an allowance.
 
-Migrations `0009-operation-resource-budgets.sql` and
-`0011-operation-active-time.sql`, with `OperationBudgetStore`, prepare shared
+Migrations `0009-operation-resource-budgets.sql`,
+`0011-operation-active-time.sql`, and `0012-operation-execution-owner.sql`, with
+`OperationBudgetStore`, prepare shared
 database counters for model turns, validation and controller attempts and a
 fenced active-time reservation. Starting a segment charges one controller
 attempt and records its owner and database start time in the same statement.
@@ -593,7 +594,20 @@ positive database-clock time remaining. A single statement records a unique
 request and conditionally charges the bounded counter before execution can be
 authorized. Concurrent requests cannot exceed the compiled limits; an uncertain
 response stays charged and replaying its key never authorizes execution twice.
-The ledger has no expiry that can replenish the software allowance.
+The ledger has no expiry that can replenish the software allowance. A durable
+singleton execution-owner row serializes this account across operation
+identities. It has no expiry and is released only after confirmed shutdown,
+active-time settlement and attempt-issued credential revocation. The row also
+records the active segment, so start and release serialize on the same row.
+A lost release response may have committed; exact owner readback must confirm
+that this operation no longer owns the account and its segment is settled
+before the caller proceeds. Recovery requires a renewed live
+receipt for the same source Issue and immutable pins, plus confirmed shutdown
+and credential revocation. One database statement settles any open segment and
+transfers the owner to the renewed run fence only when the complete active
+segment fence matches across the budget and owner rows; mismatched markers hold.
+Receipt expiry alone never clears the previous owner. Retrying after a lost
+response under that same fence does not charge the segment twice.
 
 Real GitHub Actions delivery now holds with `OPERATION_ADMISSION_HOLD`
 before a new operation identity, App token, model process or protected write.
@@ -606,14 +620,14 @@ and its evidence, rather than removed to make an activation pass.
 
 These adapters and migrations are source-only. They are not wired into live
 routing or controller reservations, and the migrations have not been applied
-to a hosted database. Global implementation ownership, runtime active-time
-integration, and all-phase admission still require separate implementation and
-evidence. The
+to a hosted database. Runtime integration of global ownership and active time,
+the renewed-fence recovery caller, and all-phase admission still require
+separate implementation and evidence. The
 withdrawn universal tool budget has no SQL resource or admission gate.
 Disposable PostgreSQL tests prove SQL counter, active-time and fencing behavior,
 not Neon transport, runtime interception or activation.
 
-The account execution lock is acquired before App-token minting and saved-state admission. New-task comments are ignored without requesting credentials. The controller persists its active-time and attempt reservation before token minting; credential acquisition and preflight reads use the remaining execution deadline. Preflight failures and ignored inactive-source comments share the same token cleanup scope. They cannot post failure comments before preflight authorization completes. Unknown token-issuance responses or failed revocation retain the checkpoint and lock and require operator reconciliation before another mint. Revocation has a separate bounded cleanup timeout so exhaustion does not prevent cleanup. Runtime paths are removed only after this attempt prepared them.
+The current runner acquires its local account lock before App-token minting and saved-state admission. New-task comments are ignored without requesting credentials. The controller persists its local active-time and attempt reservation before token minting; credential acquisition and preflight reads use the remaining execution deadline. Preflight failures and ignored inactive-source comments share the same token cleanup scope. They cannot post failure comments before preflight authorization completes. Unknown token-issuance responses or failed revocation retain the checkpoint and local lock and require operator reconciliation before another mint. Revocation has a separate bounded cleanup timeout so exhaustion does not prevent cleanup. Runtime paths are removed only after this attempt prepared them. The durable database owner described above is not yet wired into this runner.
 
 Version-2 attempt receipts include configured limits only for a matching policy fingerprint. Held outcomes carry a controller-owned failure class, stop reason and an interactive-operator recovery instruction. Provider error text is excluded. Unknown policy limits remain null; receipt diagnostics cannot authorize readmission or replenish consumption. Existing version-1 journal files remain historical observations.
 
@@ -649,7 +663,7 @@ operation UUID, native repository ID, proposal-policy fingerprint, controller,
 model-turn and validation consumption, and the active-time reservation at the
 publication checkpoint. Tool consumption remains explicitly `null` as unknown
 telemetry; it must not be presented as zero or a configured tool ceiling. The
-proposal-policy version is now `1.0.0-proposed.4`. Saved operations with an
+proposal-policy version is now `1.0.0-proposed.5`. Saved operations with an
 older fingerprint require readmission without resetting spent allowance. The
 policy status remains proposed. The checkpoint does not claim final shutdown, settled total
 time, merge acceptance or milestone completion. Historical version-1 evidence
