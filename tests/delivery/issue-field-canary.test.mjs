@@ -2,15 +2,46 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {parseCanaryArguments} from '../../scripts/run-issue-field-canary.mjs';
-import {runIssueFieldCanary, FIELD_CANARY_TARGETS, compileCanaryFields} from '../../scripts/lib/issue-field-canary.mjs';
+import {runIssueFieldCanary, FIELD_CANARY_TARGETS, compileCanaryFields, mapCanaryIssueFieldValues} from '../../scripts/lib/issue-field-canary.mjs';
 const target=FIELD_CANARY_TARGETS[0];
 const bindings={fields:{lifecycle_stage:{id:'fixture-stage',options:{intake:'fixture-intake'}},readiness:{id:'fixture-readiness',options:{'not-ready':'fixture-not-ready'}}}};
 const writes=compileCanaryFields(bindings);
+
+test('complete readback maps every supported GitHub issue-field value type canonically',()=>{
+ const values=mapCanaryIssueFieldValues({pageInfo:{hasNextPage:false},nodes:[
+  {__typename:'IssueFieldSingleSelectValue',field:{id:'select'},optionId:'option'},
+  {__typename:'IssueFieldTextValue',field:{id:'text'},value:''},
+  {__typename:'IssueFieldNumberValue',field:{id:'number'},value:-1.5},
+  {__typename:'IssueFieldDateValue',field:{id:'date'},value:'2026-12-01'},
+  {__typename:'IssueFieldMultiSelectValue',field:{id:'multi'},options:[{id:'option-b'},{id:'option-a'}]},
+ ]});
+ assert.deepEqual(values,[
+  {fieldId:'date',valueType:'date',value:'2026-12-01'},
+  {fieldId:'multi',valueType:'multi-select',optionIds:['option-a','option-b']},
+  {fieldId:'number',valueType:'number',value:-1.5},
+  {fieldId:'select',optionId:'option'},
+  {fieldId:'text',valueType:'text',value:''},
+ ]);
+});
+
+test('complete readback fails closed on truncated, incomplete or unknown field values',()=>{
+ for(const connection of [
+  {pageInfo:{hasNextPage:true},nodes:[]},
+  {pageInfo:{hasNextPage:false},nodes:null},
+  {pageInfo:{hasNextPage:false},nodes:[{__typename:'IssueFieldFutureValue',field:{id:'future'}}]},
+  {pageInfo:{hasNextPage:false},nodes:[{__typename:'IssueFieldNumberValue',field:{id:'number'},value:Infinity}]},
+  {pageInfo:{hasNextPage:false},nodes:[{__typename:'IssueFieldMultiSelectValue',field:{id:'multi'},options:[{id:'same'},{id:'same'}]}]},
+ ]) assert.throws(()=>mapCanaryIssueFieldValues(connection));
+});
 function fixture(original=[],identity=target) {
  let fields=structuredClone(original);const calls=[],events=[];
- const read=async()=>({...identity,fieldValues:structuredClone(fields),fieldDefinitions:writes.map(f=>({id:f.fieldId,name:f.name,dataType:'SINGLE_SELECT',options:[{id:f.singleSelectOptionId,name:f.optionName},...original.filter(v=>v.fieldId===f.fieldId && v.optionId!==f.singleSelectOptionId).map(v=>({id:v.optionId,name:'Prior option'}))]}))});
+ let targetEligible=true;let valueCanWrite=true;
+ const read=async()=>({...identity,targetEligible,valueCanWrite,fieldValues:structuredClone(fields),fieldDefinitions:writes.map(f=>({id:f.fieldId,name:f.name,dataType:'SINGLE_SELECT',options:[{id:f.singleSelectOptionId,name:f.optionName},...original.filter(v=>v.fieldId===f.fieldId && v.optionId!==f.singleSelectOptionId).map(v=>({id:v.optionId,name:'Prior option'}))]}))});
  const write=async inputs=>{calls.push(structuredClone(inputs));for(const f of inputs){fields=fields.filter(v=>v.fieldId!==f.fieldId);if(!f.delete)fields.push({fieldId:f.fieldId,optionId:f.singleSelectOptionId});}};
- return {bindings,read,write,saveEvidence:async e=>events.push(structuredClone(e)),calls,events,setFields:v=>{fields=v;}};
+ return {bindings,read,write,saveEvidence:async e=>events.push(structuredClone(e)),calls,events,
+  isTargetEligible:value=>value?.targetEligible===true,valueCanWrite:value=>value?.valueCanWrite===true,
+  setFields:v=>{fields=v;},
+  setEligibility:({target=targetEligible,write=valueCanWrite}={})=>{targetEligible=target;valueCanWrite=write;}};
 }
 test('operator canary restores absent fields using explicit deletion and independent readback',async()=>{
  const io=fixture();const result=await runIssueFieldCanary({...io,target,actorId:'14937399',apply:true});
@@ -33,6 +64,14 @@ test('uncertain write is reconciled and restored without repeating the test writ
  const write=async input=>{await io.write(input);if(first){first=false;throw new Error('uncertain response');}};
  await assert.rejects(runIssueFieldCanary({...io,write,target,actorId:'14937399',apply:true}),/restored/);
  assert.equal(io.calls.length,2);assert.deepEqual((await io.read()).fieldValues,[]);
+});
+test('a target that becomes ineligible after the test write still gets a full-vector restoration attempt',async()=>{
+ const io=fixture();
+ const write=async input=>{await io.write(input);if(io.calls.length===1)io.setEligibility({target:false,write:true});};
+ await assert.rejects(runIssueFieldCanary({...io,write,target,actorId:'14937399',apply:true}),/independently restored/);
+ assert.equal(io.calls.length,2,'the test write and one final compensation');
+ assert.deepEqual((await io.read()).fieldValues,[]);
+ assert.equal(io.events.at(-1).phase,'restored');
 });
 test('concurrent selected-field changes are preserved and restoration holds',async()=>{
  const io=fixture();const write=async input=>{await io.write(input);io.setFields([{fieldId:writes[0].fieldId,optionId:'other-human-option'}]);};

@@ -34,6 +34,13 @@ export const GITHUB_APP_TOKEN_PERMISSION_PROFILES = Object.freeze({
     }),
     organizationPermissions: ORGANIZATION_ISSUE_METADATA_READ_PERMISSIONS,
   }),
+  issueFieldCanary: Object.freeze({
+    repositoryPermissions: Object.freeze({
+      issues: 'write',
+      metadata: 'read',
+    }),
+    organizationPermissions: ORGANIZATION_ISSUE_METADATA_READ_PERMISSIONS,
+  }),
   delivery: Object.freeze({
     repositoryPermissions: Object.freeze({
       contents: 'write',
