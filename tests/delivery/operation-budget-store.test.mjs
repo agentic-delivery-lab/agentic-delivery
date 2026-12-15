@@ -38,3 +38,27 @@ test('withdrawn native transport budget cannot reserve or query storage', async 
   await assert.rejects(() => store.reserve(scope, 'transport', 'e'.repeat(64), fence), /resource/);
   assert.equal(calls, 0);
 });
+
+test('recovery observation requires exact native scope and never invents a missing operation', async () => {
+  const { operationId, ...identity } = scope;
+  let calls = 0;
+  const store = new OperationBudgetStore({ client: { query: async () => { calls++; return []; } } });
+  await assert.rejects(() => store.observeForRecovery({ ...identity, operationId }, fence), /scope/i);
+  await assert.rejects(() => store.observeForRecovery({ ...identity, repositoryId: '0' }, fence), /scope/i);
+  await assert.rejects(() => store.observeForRecovery(identity, { ...fence, leaseToken: 'wrong' }), /lease/i);
+  assert.equal(calls, 0);
+  await assert.rejects(() => store.observeForRecovery(identity, fence), /readmission/i);
+  assert.equal(calls, 1);
+});
+
+test('recovery observation returns only an existing matched record and redacts storage failures', async () => {
+  const { operationId, ...identity } = scope;
+  const row = { operation_id: operationId, model_turns: 2, validation_attempts: 1, controller_attempts: 3 };
+  const store = new OperationBudgetStore({ client: { query: async () => [row] } });
+  assert.deepEqual(await store.observeForRecovery(identity, fence), row);
+  const uncertain = new OperationBudgetStore({ client: { query: async () => { throw new Error('credential=secret-value'); } } });
+  await assert.rejects(() => uncertain.observeForRecovery(identity, fence), (error) => {
+    assert.equal(error.code, 'OPERATION_BUDGET_HOLD');
+    assert.doesNotMatch(error.message, /secret-value/); return true;
+  });
+});

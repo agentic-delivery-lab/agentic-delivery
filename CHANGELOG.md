@@ -22,6 +22,11 @@ and releases use [Semantic Versioning](https://semver.org/).
   An operator can preview the approved two-record archive and apply it after
   the owner authorization is recorded and the absence checks pass again.
 
+- Prepare a read-only lookup for an existing operation allowance using trusted
+  identity inputs and a live attributed receipt. A match does not restore a
+  session or authorize execution; durable recovery and runtime admission remain
+  separate.
+
 - Prepare the capability selection for accepted Primitive 0.2.0. A compatible
   controller release and consumer adoption remain separate.
 

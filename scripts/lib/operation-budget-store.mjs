@@ -4,18 +4,20 @@ const resources = Object.freeze({
   controller: { column:'controller_attempts', limit:8 },
 });
 const scopeKeys = ['operationId','repositoryId','issue','controllerCommit','policySha256','contextSha256','runtimeSha256'];
+const recoveryScopeKeys = scopeKeys.slice(1);
 const hex = (value, length) => typeof value === 'string' && new RegExp(`^[0-9a-f]{${length}}$`).test(value);
 const hold = (message) => Object.assign(new Error(message), {code:'OPERATION_BUDGET_HOLD'});
 const exact = (value, keys) => value && typeof value === 'object' && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value,key));
-function inputs(scope, fence) {
-  if (!exact(scope,scopeKeys) || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(scope.operationId)
+function inputs(scope, fence, {recovery = false} = {}) {
+  const keys = recovery ? recoveryScopeKeys : scopeKeys;
+  if (!exact(scope,keys) || (!recovery && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(scope.operationId))
     || !/^[1-9][0-9]*$/.test(scope.repositoryId) || !Number.isSafeInteger(scope.issue) || scope.issue < 1
     || !hex(scope.controllerCommit,40) || !['policySha256','contextSha256','runtimeSha256'].every((key) => hex(scope[key],64))) throw hold('Operation budget scope is invalid.');
   if (!exact(fence,['replayKey','leaseToken','workflowRunId','workflowRunAttempt'])
     || typeof fence.replayKey !== 'string' || !fence.replayKey || fence.replayKey.length > 256
     || !/^[1-9][0-9]*$/.test(fence.workflowRunId) || !Number.isSafeInteger(fence.workflowRunAttempt) || fence.workflowRunAttempt < 1
     || fence.leaseToken !== `${fence.workflowRunId}:${fence.workflowRunAttempt}`) throw hold('Operation budget lease identity is invalid.');
-  return [...scopeKeys.map((key) => scope[key]),fence.replayKey,fence.leaseToken,fence.workflowRunId,fence.workflowRunAttempt];
+  return [...keys.map((key) => scope[key]),fence.replayKey,fence.leaseToken,fence.workflowRunId,fence.workflowRunAttempt];
 }
 const scopeMatch = `b.operation_id = $1::uuid AND b.origin_repository_id = $2::bigint AND b.source_issue_number = $3::integer
   AND b.controller_commit = $4 AND b.policy_sha256 = $5 AND b.context_sha256 = $6 AND b.runtime_sha256 = $7`;
@@ -35,6 +37,22 @@ export class OperationBudgetStore {
       if (!Array.isArray(rows)) throw new Error();
       return rows;
     } catch { throw hold('Operation budget storage outcome is uncertain; reconcile before retrying protected work.'); }
+  }
+  // Scope and fence must come from independently trusted inputs. This is a
+  // point-in-time observation only: a matching row does not approve a runtime,
+  // resume a session, settle uncertain work or authorize a protected action.
+  async observeForRecovery(scope, fence) {
+    const values = inputs(scope, fence, {recovery:true});
+    const rows = await this.query(`SELECT b.* FROM public.delivery_operation_budgets AS b
+      WHERE b.origin_repository_id = $1::bigint AND b.source_issue_number = $2::integer
+        AND b.controller_commit = $3 AND b.policy_sha256 = $4 AND b.context_sha256 = $5 AND b.runtime_sha256 = $6
+        AND EXISTS (SELECT 1 FROM public.webhook_controller_receipts AS r
+          WHERE r.replay_key = $7 AND r.status = 'running' AND r.lease_token = $8
+            AND r.lease_expires_at > clock_timestamp() AND r.expires_at > clock_timestamp()
+            AND r.origin_repository_id = $1::bigint AND r.source_issue_number = $2::integer
+            AND r.controller_commit = $3 AND r.workflow_run_id = $9 AND r.workflow_run_attempt = $10::integer)`, values);
+    if (rows.length !== 1) throw hold('Operation budget identity, lease or consumption requires readmission.');
+    return rows[0];
   }
   async initialize(scope, consumed, fence) {
     const values = inputs(scope,fence);
