@@ -261,7 +261,7 @@ export class OperationBudgetStore {
     // The trusted caller must verify both facts; receipt expiry is not proof
     // that the previous process stopped or that its issued credentials are revoked.
     if (shutdownConfirmed !== true || tokenRevocationConfirmed !== true) {
-      throw hold('Previous execution shutdown or credential revocation is unconfirmed; preserve the execution owner.');
+      throw hold('Previous execution shutdown or credential revocation is unconfirmed; preserve the account execution owner.');
     }
     const values = inputs(scope,fence,{recovery:true});
     const rows = await this.query(`WITH candidate AS MATERIALIZED (
@@ -309,7 +309,7 @@ export class OperationBudgetStore {
   }
   async releaseExecutionOwnership(scope, fence, {shutdownConfirmed, tokenRevocationConfirmed} = {}) {
     if (shutdownConfirmed !== true || tokenRevocationConfirmed !== true) {
-      throw hold('Owned execution shutdown or credential revocation is unconfirmed; preserve the execution owner.');
+      throw hold('Account execution owner shutdown or credential revocation is unconfirmed; preserve the owner.');
     }
     const values = inputs(scope,fence);
     let rows;
@@ -334,7 +334,7 @@ export class OperationBudgetStore {
         AND b.active_time_started_at IS NULL
         AND EXISTS (SELECT 1 FROM public.webhook_controller_receipts AS r WHERE ${fenceMatch})`,values);
     if (readback.length !== 1 || readback[0].owner_operation_id === scope.operationId) {
-      throw hold('Execution owner release is uncertain; reconcile the exact owner and settled budget before continuing.');
+      throw hold('Account execution owner release is uncertain; reconcile the exact owner and settled budget before continuing.');
     }
     return {released:true,operationId:scope.operationId,reconciled:true};
   }

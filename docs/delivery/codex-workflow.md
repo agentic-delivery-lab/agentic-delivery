@@ -620,7 +620,8 @@ and its evidence, rather than removed to make an activation pass.
 
 These adapters and migrations are source-only. They are not wired into live
 routing or controller reservations, and the migrations have not been applied
-to a hosted database. Runtime integration of global ownership and active time,
+to a hosted database. Runtime integration of the account execution owner and
+active time,
 the renewed-fence recovery caller, and all-phase admission still require
 separate implementation and evidence. The
 withdrawn universal tool budget has no SQL resource or admission gate.

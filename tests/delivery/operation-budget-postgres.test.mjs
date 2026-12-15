@@ -301,7 +301,7 @@ test('real PostgreSQL release cannot delete an owner while a concurrent start ow
   }
 });
 
-test('real PostgreSQL ownership recovery settles an interrupted segment once under a renewed fence', {skip:!enabled}, async () => {
+test('real PostgreSQL account execution owner recovery settles an interrupted segment once under a renewed fence', {skip:!enabled}, async () => {
   await migrateBudgetFixture();
   const scope = {operationId:randomUUID(),repositoryId:'101',issue:7250,controllerCommit:'a'.repeat(40),
     policySha256:'b'.repeat(64),contextSha256:'c'.repeat(64),runtimeSha256:'d'.repeat(64)};

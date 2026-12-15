@@ -86,7 +86,7 @@ test('resource reservations require the exact active-time owner and positive dat
   assert.match(statement, /delivery_operation_execution_owners/);
 });
 
-test('durable execution ownership is exclusive and release requires clean shutdown and revocation', async () => {
+test('the account execution owner is exclusive and release requires clean shutdown and revocation', async () => {
   const calls = [];
   const ownership = { owner_key:'factory-account', operation_id:scope.operationId };
   const store = new OperationBudgetStore({ client:{ query:async (statement, values) => {

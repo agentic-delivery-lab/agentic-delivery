@@ -12,13 +12,13 @@ and releases use [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Add source-only PostgreSQL active-time reservations for operation budgets.
-  The store charges a controller attempt before work, fences one active owner,
-  and admits later reservations only for that same owner while database-clock
-  time remains. A durable singleton owner limits the account to one operation.
-  A renewed receipt transfers it only after shutdown and credential revocation
-  are confirmed, settling any open segment once. A lost release response is
-  reconciled by exact owner readback. Runtime integration and database
-  activation remain gated.
+  The store charges a controller attempt before work and admits later
+  reservations only while the account execution owner holds the account and
+  database-clock time remains. The owner limits the account to one budgeted
+  operation. A renewed receipt transfers it only after shutdown and credential
+  revocation are confirmed, settling any open segment once. A lost release
+  response is reconciled by exact owner readback. Runtime integration and
+  database activation remain gated.
 
 - Show the validated route and read-only status from successful manual #60
   classification runs in a sanitized Actions step summary. No issue content is
