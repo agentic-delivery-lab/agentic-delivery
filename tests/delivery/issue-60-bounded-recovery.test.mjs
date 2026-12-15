@@ -340,8 +340,7 @@ test('two-record archive binds the reviewed digest and fresh absence before any 
     has_success: false, has_observation: true, has_receipt: false,
   }));
   const digest = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
-  const policy = { snapshotSha256: digest, inspectionRunId: '1234', operatorId: '42',
-    approvalUrl: 'https://github.com/agentic-delivery-lab/agentic-delivery/issues/60#issuecomment-1234' };
+  const policy = { snapshotSha256: digest, inspectionRunId: '1234', operatorId: '42', approvalCommentId: '1234' };
   const timestamp = '2026-12-13 21:55:11.123456+00';
   const transactions = [];
   const sql = (strings, ...values) => ({ statement: strings.join('?'), values });
@@ -366,9 +365,9 @@ test('two-record archive binds the reviewed digest and fresh absence before any 
     return new Response(null, { status: 404 });
   };
   const input = { sql, env: selectedEnv, fetchImpl, digest, policy };
-  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true, policy: { ...policy, approvalUrl: null } }), /authorization/);
+  await assert.rejects(recoverMismatchedArchive({ ...input, apply: true, policy: { ...policy, approvalCommentId: null } }), /authorization/);
   await assert.rejects(recoverMismatchedArchive({ ...input, apply: true,
-    policy: { ...policy, approvalUrl: policy.approvalUrl.replace('/issues/60', '/issues/62') } }), /authorization/);
+    policy: { ...policy, approvalCommentId: 'not-a-comment' } }), /authorization/);
   await assert.rejects(followUp({ env: { ...selectedEnv,
     AGENTIC_DELIVERY_REPLAY_DATABASE_URL: 'postgresql://fixture:fixture@localhost/recovery_test' },
   mode: 'apply_mismatched_archive', archiveDigest: 'ff79c53c5cbfd8147922361db743a0933a615bbba714e9149fde945b85eb4382',
@@ -406,7 +405,8 @@ test('two-record archive binds the reviewed digest and fresh absence before any 
   assert.match(queries[3].statement, /ALTER TABLE public.webhook_redelivery_archive/);
   assert.match(queries[4].statement, /CREATE OR REPLACE FUNCTION pg_temp/);
   assert.deepEqual(JSON.parse(queries[5].values[0]), rows);
-  assert.equal(JSON.parse(queries[5].values[1]).approval, policy.approvalUrl);
+  assert.equal(JSON.parse(queries[5].values[1]).approval,
+    `https://github.com/${env.GITHUB_REPOSITORY}/issues/60#issuecomment-${policy.approvalCommentId}`);
   assert.equal(JSON.parse(queries[5].values[1]).operator_id, '42');
   assert.equal(queries[5].values[2], timestamp);
 });
