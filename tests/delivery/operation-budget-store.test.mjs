@@ -1,16 +1,33 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { OperationBudgetStore } from '../../scripts/lib/operation-budget-store.mjs';
 
 const scope = { operationId:'12345678-1234-4234-8234-123456789012', repositoryId:'101', issue:7,
   controllerCommit:'a'.repeat(40), policySha256:'b'.repeat(64), contextSha256:'c'.repeat(64), runtimeSha256:'d'.repeat(64) };
 const fence = { replayKey:'fixture:operation', leaseToken:'123:1', workflowRunId:'123', workflowRunAttempt:1 };
-const consumed = { model:0, validation:0, controller:0 };
+const consumed = { model:0, validation:0, controller:0, activeTimeMs:0 };
+
+test('active-time migration keeps the segment and its exact receipt fence durable', async () => {
+  const migration = await readFile(new URL('../../api/github/migrations/0011-operation-active-time.sql', import.meta.url), 'utf8');
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS active_time_spent_ms bigint/);
+  assert.match(migration, /delivery_operation_active_time_nonnegative CHECK/);
+  assert.doesNotMatch(migration, /active_time_spent_ms bigint NOT NULL DEFAULT 0/);
+  for (const column of ['active_time_receipt_replay_key', 'active_time_lease_token',
+    'active_time_owner_run_id', 'active_time_owner_run_attempt', 'active_time_started_at']) {
+    assert.match(migration, new RegExp(`ADD COLUMN IF NOT EXISTS ${column}`));
+  }
+  assert.match(migration, /active_time_lease_token = active_time_owner_run_id \|\| ':' \|\| active_time_owner_run_attempt::text/);
+  assert.match(migration, /active_time_started_at IS NOT NULL/);
+  assert.match(migration, /active_time_spent_ms IS NOT NULL/);
+  assert.doesNotMatch(migration, /DELETE FROM public\.delivery_operation_budgets/i);
+});
 
 test('unknown consumption or unsupported resources hold before reaching storage', async () => {
   let calls = 0;
   const store = new OperationBudgetStore({ client:{ query:async () => { calls++; return []; } } });
   await assert.rejects(() => store.initialize(scope, { ...consumed, model:null }, fence), /consumption/i);
+  await assert.rejects(() => store.initialize(scope, { ...consumed, activeTimeMs:null }, fence), /consumption/i);
   await assert.rejects(() => store.reserve(scope, 'child', 'e'.repeat(64), fence), /resource/i);
   await assert.rejects(() => store.reserve(scope, 'model', 'e'.repeat(64), { ...fence, leaseToken:'wrong' }), /lease/i);
   assert.equal(calls, 0);
@@ -22,6 +39,69 @@ test('storage uncertainty never returns a fresh allowance or leaks diagnostics',
     assert.equal(error.code, 'OPERATION_BUDGET_HOLD');
     assert.doesNotMatch(error.message, /secret-value/); return true;
   });
+});
+
+test('active-time admission binds one live owner before execution', async () => {
+  const calls = [];
+  const row = { operation_id: scope.operationId, controller_attempts: 1, active_time_owner_run_id: '123', active_time_owner_run_attempt: 1 };
+  const store = new OperationBudgetStore({ client: { query: async (statement, values) => { calls.push({ statement, values }); return [row]; } } });
+  const result = await store.startActiveTime(scope, 'e'.repeat(64), fence);
+  assert.deepEqual(result, { allowed: true, consumption: row });
+  assert.match(calls[0].statement, /active_time_started_at IS NULL/);
+  assert.match(calls[0].statement, /active_time_receipt_replay_key = \$8/);
+  assert.match(calls[0].statement, /active_time_lease_token = \$9/);
+  assert.match(calls[0].statement, /b\.controller_attempts < 8/);
+  assert.match(calls[0].statement, /r\.lease_expires_at > clock_timestamp\(\)/);
+  assert.equal(calls[0].values.at(-1), 'e'.repeat(64));
+});
+
+test('resource reservations hold when active-time history is unknown', async () => {
+  let statement;
+  const store = new OperationBudgetStore({ client: { query: async (sql) => { statement = sql; return []; } } });
+  assert.deepEqual(await store.reserve(scope, 'model', 'f'.repeat(64), fence), { allowed: false });
+  assert.match(statement, /b\.active_time_spent_ms IS NOT NULL/);
+});
+
+test('resource reservations require the exact active-time owner and positive database-clock time', async () => {
+  let statement;
+  const store = new OperationBudgetStore({ client: { query: async (sql) => { statement = sql; return []; } } });
+  assert.deepEqual(await store.reserve(scope, 'model', 'f'.repeat(64), fence), { allowed: false });
+  assert.match(statement, /active_time_receipt_replay_key = \$8/);
+  assert.match(statement, /active_time_lease_token = \$9/);
+  assert.match(statement, /active_time_owner_run_id = \$10/);
+  assert.match(statement, /active_time_owner_run_attempt = \$11::integer/);
+  assert.match(statement, /clock_timestamp\(\) >= b\.active_time_started_at/);
+  assert.match(statement, /active_time_spent_ms \+ FLOOR\(EXTRACT\(EPOCH FROM \(clock_timestamp\(\) - b\.active_time_started_at\)\) \* 1000\)::bigint < 1800000/);
+});
+
+test('active-time read and settlement require the same live owner and confirmed shutdown', async () => {
+  let calls = 0;
+  const statements = [];
+  const store = new OperationBudgetStore({ client: { query: async (statement) => {
+    calls++;
+    statements.push(statement);
+    return calls === 1 ? [{ active_time_remaining_ms: '456' }] : [{ active_time_spent_ms: '900' }];
+  } } });
+  const remaining = await store.remainingActiveTime(scope, fence);
+  assert.equal(remaining.remainingMs, 456);
+  assert.match(statements[0], /statement_timestamp\(\) >= b\.active_time_started_at/);
+  assert.match(statements[0], /active_time_receipt_replay_key = \$8/);
+  assert.match(statements[0], /active_time_lease_token = \$9/);
+  await assert.rejects(() => store.settleActiveTime(scope, fence, { shutdownConfirmed: false }), /shutdown is unconfirmed/);
+  assert.equal(calls, 1);
+  const settled = await store.settleActiveTime(scope, fence, { shutdownConfirmed: true });
+  assert.equal(settled.active_time_spent_ms, '900');
+  assert.match(statements[1], /statement_timestamp\(\) >= b\.active_time_started_at/);
+  assert.match(statements[1], /active_time_receipt_replay_key = \$8/);
+  assert.match(statements[1], /active_time_lease_token = \$9/);
+  assert.equal(calls, 2);
+});
+
+test('missing active-time state holds and exhausted admission is denied', async () => {
+  const store = new OperationBudgetStore({ client: { query: async () => [] } });
+  assert.deepEqual(await store.startActiveTime(scope, 'e'.repeat(64), fence), { allowed: false });
+  await assert.rejects(() => store.remainingActiveTime(scope, fence), /requires readmission/);
+  await assert.rejects(() => store.startActiveTime(scope, 'invalid', fence), /request identity/);
 });
 
 
