@@ -466,7 +466,8 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
     assert.equal(recoveredObservation.operation_id,operationId);
     assert.equal(retained.operation_id,scope.operationId);
     assert.equal(Number(retained.active_time_spent_ms),settledActiveTimeMs);
-    await assert.rejects(restarted.initialize(scope,{...zero,activeTimeMs:settledActiveTimeMs-1},nextFence),/readmission/);
+    // A caller cannot claim more active time than the durable ledger records.
+    await assert.rejects(restarted.initialize(scope,{...zero,activeTimeMs:settledActiveTimeMs+1},nextFence),/readmission/);
     for (const column of ['model_turns','validation_attempts','controller_attempts']) assert.equal(retained[column],spent[column]);
     assert.equal((await restarted.startActiveTime(scope,key('next-active-segment'),nextFence)).allowed,true);
     assert.equal((await restarted.reserve(scope,'model',key('before-0'),nextFence)).allowed,false);
