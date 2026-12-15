@@ -9,6 +9,10 @@ on:
         description: Exact accepted main commit to inspect with the bounded metadata audit
         required: true
         type: string
+      field_canaries:
+        description: Read the App field catalog on the two designated closed canaries
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,9 +46,21 @@ jobs:
           install: false
 
       - name: Observe fixed factory App coverage with scoped metadata tokens
+        if: ${{ ! inputs.field_canaries }}
         env:
           APP_COVERAGE_SOURCE_COMMIT: ${{ inputs.source_commit }}
           CODEX_DELIVERY_APP_ID: '5011055'
           CODEX_DELIVERY_APP_INSTALLATION_ID: '163255060'
           CODEX_DELIVERY_APP_PRIVATE_KEY: ${{ secrets.CODEX_DELIVERY_APP_PRIVATE_KEY }}
+        run: node scripts/collect-github-inventory.mjs --app-coverage
+
+      - name: Observe the exact field canaries with scoped App read tokens
+        if: ${{ inputs.field_canaries }}
+        env:
+          APP_COVERAGE_SOURCE_COMMIT: ${{ inputs.source_commit }}
+          APP_COVERAGE_FIELD_CANARIES: 'true'
+          CODEX_DELIVERY_APP_ID: '5011055'
+          CODEX_DELIVERY_APP_INSTALLATION_ID: '163255060'
+          CODEX_DELIVERY_APP_PRIVATE_KEY: ${{ secrets.CODEX_DELIVERY_APP_PRIVATE_KEY }}
+          ISSUE_FIELD_BINDINGS_JSON: ${{ secrets.ISSUE_FIELD_BINDINGS_JSON }}
         run: node scripts/collect-github-inventory.mjs --app-coverage

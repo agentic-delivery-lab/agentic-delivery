@@ -127,6 +127,20 @@ reviewer cannot download those restricted files from the PR, so the public
 record remains digest-only. The Actions log proves the central App-token read,
 but its raw GraphQL response was not retained.
 
+## Read-only App canary audit
+
+Dispatch `github-app-coverage` on the exact reviewed main commit with
+`field_canaries` selected. The designated operator runs the audit against
+the two closed, untyped issues defined in `config/operator-field-canaries.json`.
+Each temporary installation token is narrowed to one repository and read
+access for repository issues, metadata, organization issue fields and types.
+
+The audit checks the live catalog against the protected bindings, enabled
+type pins and no-type pins. It requires the complete issue-field connection
+to be empty. It reports counts and confirmed token revocation without
+publishing bindings, field values, or tokens. A failed identity, catalog,
+read, or cleanup stops the audit. Use the report as evidence of the scoped App read.
+
 ## Runtime and controlled write evidence — 2026-10-02
 
 The normal central `issues.edited` intake ran after PR #72 merged at

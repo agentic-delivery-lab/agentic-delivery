@@ -6,7 +6,9 @@ import { promisify } from 'node:util';
 
 import appContract from '../../config/github-app-contract.json' with { type: 'json' };
 import actorCatalog from '../../config/agent-actors.json' with { type: 'json' };
-import { createGithubAppJwt, GithubAppTokenProvider } from './github-app.mjs';
+import { createGithubAppJwt, GithubAppTokenProvider, githubAppTokenPermissions } from './github-app.mjs';
+import { githubGraphqlApi } from './issue-field-api.mjs';
+import { compileCanaryFields, FIELD_CANARY_TARGETS } from './issue-field-canary.mjs';
 
 const execFileAsync = promisify(execFile);
 const root = path.resolve(import.meta.dirname, '../..');
@@ -17,6 +19,39 @@ const installationId = 163255060;
 const appSlug = actorCatalog.bot_login.replace(/\[bot\]$/, '');
 const allowanceMs = 180_000;
 const metadataPermissions = Object.freeze({ metadata: 'read' });
+const readOnlyIntakePermissions = githubAppTokenPermissions('readOnlyIntake');
+const fieldPermissions = Object.freeze(Object.fromEntries(['metadata', 'issues', 'issue_fields', 'issue_types']
+  .map((key) => [key, readOnlyIntakePermissions[key]])));
+
+const CANARY_CATALOG_QUERY = `
+query AppCanaryCatalog($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    databaseId nameWithOwner
+    issue(number: $number) {
+      id number state issueType { id }
+      issueFieldValues(first: 100) { pageInfo { hasNextPage } nodes { __typename } }
+    }
+  }
+  organization(login: $owner) {
+    databaseId
+    issueFields(first: 100) {
+      pageInfo { hasNextPage }
+      nodes {
+        ... on Node { id }
+        ... on IssueFieldCommon { name dataType visibility }
+        ... on IssueFieldSingleSelect { options { id name } }
+      }
+    }
+    issueTypes(first: 100) {
+      pageInfo { hasNextPage }
+      nodes { isEnabled pinnedFields { ... on Node { id } } }
+    }
+    pinnedIssueFields(first: 100) {
+      pageInfo { hasNextPage }
+      nodes { ... on Node { id } }
+    }
+  }
+}`;
 // Bounded administrative read scope, not a second enrollment or identity registry.
 // Each expected identity is checked against native token-scoped repository metadata.
 const targets = Object.freeze([
@@ -67,16 +102,87 @@ function assertRepository(value, target) {
       || value.owner.login?.toLowerCase() !== organization) throw new CoverageHold('repository-identity-or-scope-mismatch');
 }
 
-function assertToken(value, target, now) {
+function assertToken(value, target, now, permissions) {
   const expiry = Date.parse(value?.expires_at);
   if (typeof value?.token !== 'string' || !value.token || !Number.isFinite(expiry) || expiry <= now()
-      || !value.permissions || Object.keys(value.permissions).length !== 1 || value.permissions.metadata !== 'read') {
+      || !value.permissions || Object.keys(value.permissions).length !== Object.keys(permissions).length
+      || Object.entries(permissions).some(([key, level]) => value.permissions[key] !== level)) {
     throw new CoverageHold('unexpected-token-metadata');
   }
   if (value.repositories !== undefined) {
     if (!Array.isArray(value.repositories) || value.repositories.length !== 1) throw new CoverageHold('unexpected-token-repository-scope');
     assertRepository(value.repositories[0], target);
   }
+}
+
+function canaryFieldBindings(raw) {
+  try {
+    const bindings = JSON.parse(raw);
+    return compileCanaryFields(bindings).map((field) => {
+      const expected = Object.values(bindings.fields).find((binding) => binding.id === field.fieldId);
+      const optionIds = Object.values(expected.options);
+      if (new Set(optionIds).size !== optionIds.length || optionIds.some((id) => typeof id !== 'string' || !id)) {
+        throw new Error('Canary option identities are invalid.');
+      }
+      return { ...field, optionIds };
+    });
+  } catch {
+    throw new Error('The protected issue-field bindings are missing or invalid.');
+  }
+}
+
+function completeNodes(connection) {
+  if (connection?.pageInfo?.hasNextPage !== false || !Array.isArray(connection.nodes)) {
+    throw new CoverageHold('incomplete-canary-catalog');
+  }
+  return connection.nodes;
+}
+
+async function observeCanaryFields({ target, token, guardedFetch, remaining, canaryFields }) {
+  const graphql = githubGraphqlApi({ token, fetchImpl: guardedFetch, requestTimeoutMs: remaining });
+  let result;
+  try {
+    result = await graphql(CANARY_CATALOG_QUERY, {
+      owner: organization, name: target.repository.split('/')[1], number: target.issueNumber,
+    });
+  } catch (error) {
+    if (error?.graphqlErrors?.some((entry) => entry?.type === 'FORBIDDEN')) {
+      throw new CoverageHold('canary-graphql-access-denied');
+    }
+    throw new CoverageHold('canary-graphql-unavailable');
+  }
+  const repo = result?.repository;
+  const issue = repo?.issue;
+  const org = result?.organization;
+  if (String(repo?.databaseId) !== target.repositoryId || repo.nameWithOwner !== target.repository
+    || issue?.id !== target.issueId || issue.number !== target.issueNumber || org?.databaseId !== organizationId) {
+    throw new CoverageHold('canary-identity-mismatch');
+  }
+  if (issue.state !== 'CLOSED' || issue.issueType !== null || completeNodes(issue.issueFieldValues).length !== 0) {
+    throw new CoverageHold('canary-baseline-changed');
+  }
+
+  const fields = completeNodes(org.issueFields);
+  const types = completeNodes(org.issueTypes);
+  const enabled = types.filter((type) => type?.isEnabled === true);
+  const untypedPins = completeNodes(org.pinnedIssueFields);
+  if (enabled.length !== 9 || types.some((type) => typeof type?.isEnabled !== 'boolean')) {
+    throw new CoverageHold('canary-issue-type-catalog-mismatch');
+  }
+  for (const expected of canaryFields) {
+    const matches = fields.filter((field) => field?.id === expected.fieldId || field?.name === expected.name);
+    const field = matches[0];
+    if (matches.length !== 1 || field.id !== expected.fieldId || field.name !== expected.name
+      || field.dataType !== 'SINGLE_SELECT' || field.visibility !== 'ORG_ONLY'
+      || !Array.isArray(field.options) || field.options.length !== expected.optionIds.length
+      || !expected.optionIds.every((id) => field.options.some((option) => option?.id === id))
+      || !field.options.some((option) => option?.id === expected.singleSelectOptionId && option.name === expected.optionName)
+      || !untypedPins.some((pin) => pin?.id === field.id)
+      || enabled.some((type) => !type.pinnedFields?.some((pin) => pin?.id === field.id))) {
+      throw new CoverageHold('canary-field-catalog-mismatch');
+    }
+  }
+  return { issueNumber: target.issueNumber, fieldValues: 0, enabledTypes: enabled.length, catalogVerified: true };
 }
 
 function safeReason(error) {
@@ -123,15 +229,22 @@ export async function collectGithubAppCoverage({ env = process.env, fetchImpl = 
   }
   const privateKey = env.CODEX_DELIVERY_APP_PRIVATE_KEY;
   if (typeof privateKey !== 'string' || !privateKey) throw new Error('App configuration is unavailable for the coverage audit.');
+  const fieldMode = env.APP_COVERAGE_FIELD_CANARIES === 'true';
+  const canaryFields = fieldMode ? canaryFieldBindings(env.ISSUE_FIELD_BINDINGS_JSON) : null;
+  const selectedTargets = fieldMode ? FIELD_CANARY_TARGETS.map((canary) => ({
+    repositoryId: Number(canary.repositoryId), fullName: canary.repository, canary,
+  })) : targets;
+  const permissions = fieldMode ? fieldPermissions : metadataPermissions;
   const remaining = () => Math.max(0, Math.floor(Math.min(15_000, allowanceMs - (monotonic() - started))));
   const guardedFetch = async (url, options) => boundedResponse(await fetchImpl(url, { ...options, redirect: 'error' }));
   const providerFor = repository => new GithubAppTokenProvider({ repository, appId, privateKey, installationId, fetchImpl: guardedFetch, now, requestTimeoutMs: remaining });
   const report = {
-    schemaVersion: 1, evidenceClass: 'live-app-metadata', observedAt: new Date(now()).toISOString(),
+    schemaVersion: 1, evidenceClass: fieldMode ? 'live-app-field-catalog' : 'live-app-metadata', observedAt: new Date(now()).toISOString(),
     source: { issue: 60, repository: env.GITHUB_REPOSITORY, repositoryId: 1358455028, commit: sourceCommit, actorId: env.GITHUB_ACTOR_ID, triggeringActor: env.GITHUB_TRIGGERING_ACTOR, runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT },
     status: 'held', installation: null, allRepositoriesSelected: null, currentFactorySetCoverageVerified: false,
+    ...(fieldMode ? { fieldCanariesVerified: false } : {}),
     installationTokenCleanupConfirmed: true, repositoryMutationsRequested: false, runtimeAdmissionAuthorized: false,
-    repositories: targets.map(target => ({ repositoryId: target.repositoryId, expectedFullName: target.fullName, status: 'not-queried', installationTokenRevoked: null })),
+    repositories: selectedTargets.map(target => ({ repositoryId: target.repositoryId, expectedFullName: target.fullName, status: 'not-queried', installationTokenRevoked: null })),
   };
   let jwt;
   try {
@@ -139,9 +252,14 @@ export async function collectGithubAppCoverage({ env = process.env, fetchImpl = 
     jwt = createGithubAppJwt({ appId, privateKey, now: now() });
     report.installation = observedInstallation(await providerFor(targets[0].fullName).request(`/app/installations/${installationId}`, 'GET', jwt));
     report.allRepositoriesSelected = report.installation.repositorySelection === 'all';
+    if (fieldMode && (report.installation.permissions.issue_fields !== 'read'
+      || report.installation.permissions.issue_types !== 'read'
+      || !['read', 'write'].includes(report.installation.permissions.issues))) {
+      throw new CoverageHold('canary-installation-permissions-unavailable');
+    }
   } catch (error) { report.reason = safeReason(error); return report; }
 
-  for (const [index, target] of targets.entries()) {
+  for (const [index, target] of selectedTargets.entries()) {
     const row = report.repositories[index];
     const provider = providerFor(target.fullName);
     let phase = 'lookup'; let fatal = false;
@@ -153,18 +271,21 @@ export async function collectGithubAppCoverage({ env = process.env, fetchImpl = 
       // Reuse existing issuance tracking/revocation, with the official integer-ID body.
       // No installation-wide opt-in or permission inheritance is available here.
       const token = await provider.request(`/app/installations/${installationId}/access_tokens`, 'POST', jwt, {
-        repository_ids: [target.repositoryId], permissions: { ...metadataPermissions },
+        repository_ids: [target.repositoryId], permissions: { ...permissions },
       });
-      assertToken(token, target, now);
+      assertToken(token, target, now, permissions);
       phase = 'repository';
       const scope = await provider.request('/installation/repositories?per_page=2', 'GET', token.token);
       if (scope?.total_count !== 1 || !Array.isArray(scope.repositories) || scope.repositories.length !== 1) throw new CoverageHold('repository-identity-or-scope-mismatch');
       assertRepository(scope.repositories[0], target);
       row.observedFullName = scope.repositories[0].full_name;
+      if (target.canary) row.fieldCanary = await observeCanaryFields({
+        target: target.canary, token: token.token, guardedFetch, remaining, canaryFields,
+      });
       row.status = 'verified';
     } catch (error) {
       row.status = 'unverified'; row.reason = safeReason(error);
-      fatal = phase !== 'lookup' || ![403, 404].includes(error?.status);
+      fatal = fieldMode || phase !== 'lookup' || ![403, 404].includes(error?.status);
     } finally {
       const revoked = await provider.revoke();
       row.installationTokenRevoked = revoked;
@@ -176,7 +297,9 @@ export async function collectGithubAppCoverage({ env = process.env, fetchImpl = 
     }
     if (fatal) break; // Never resume issuance after uncertainty or unexpected scope.
   }
-  report.currentFactorySetCoverageVerified = report.repositories.every(row => row.status === 'verified') && report.installationTokenCleanupConfirmed;
-  report.status = report.currentFactorySetCoverageVerified ? 'observed' : 'held';
+  const verified = report.repositories.every((row) => row.status === 'verified') && report.installationTokenCleanupConfirmed;
+  if (fieldMode) report.fieldCanariesVerified = verified;
+  else report.currentFactorySetCoverageVerified = verified;
+  report.status = verified ? 'observed' : 'held';
   return report;
 }

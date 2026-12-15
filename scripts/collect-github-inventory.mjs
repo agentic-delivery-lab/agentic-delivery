@@ -342,7 +342,7 @@ if (isMainModule) {
     } else report = await collectGithubInventory({ organization: options.organization });
     if (options.output) await writeFile(options.output, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    if (options.appCoverage && !report.currentFactorySetCoverageVerified) process.exitCode = 1;
+    if (options.appCoverage && report.status !== 'observed') process.exitCode = 1;
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
     process.exitCode = error.exitCode ?? 1;

@@ -11,6 +11,10 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Allow the designated operator to verify the App's issue-field reads on the
+  two closed #60 canary issues with temporary, repository-scoped read tokens.
+  Stop before the second canary if the first repository scope is unavailable.
+
 - Allow #60 operators to check exhausted webhook deliveries against GitHub
   history without exposing delivery IDs or changing the recovery queue.
   The inspection reports why records were excluded from the history check.
