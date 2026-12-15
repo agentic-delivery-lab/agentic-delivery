@@ -242,6 +242,21 @@ test('issue events invoke intake and only an authorized route invokes reusable d
   const participant = intakeSteps.find((step) => step.name === 'Resolve participant mode for direct intake');
   const intakePolicy = intakeSteps.find((step) => step.name === 'Resolve participant and read-only run policy');
   const routing = intakeSteps.find((step) => step.name === 'Reason about and validate issue routing');
+  const readOnlyClassificationSummary = intakeSteps.find((step) => step.name === 'Summarize read-only issue classification');
+  assert.ok(readOnlyClassificationSummary);
+  assert.equal(
+    readOnlyClassificationSummary.if,
+    "${{ github.event_name == 'workflow_dispatch' && inputs.force_read_only && steps.intake.outcome == 'success' }}",
+  );
+  assert.deepEqual(readOnlyClassificationSummary.env, {
+    CLASSIFIED_ROUTE: '${{ steps.intake.outputs.route }}',
+    READ_ONLY_RUN: '${{ steps.intake-policy.outputs.read_only_run }}',
+  });
+  assert.ok(readOnlyClassificationSummary.run.includes("!/^[a-z][a-z0-9_-]{0,31}$/.test(route)"));
+  assert.ok(readOnlyClassificationSummary.run.includes("readOnlyRun !== 'true'"));
+  assert.ok(readOnlyClassificationSummary.run.includes('read_only_classification=${JSON.stringify(outcome)}'));
+  assert.ok(readOnlyClassificationSummary.run.includes('appendFile(process.env.GITHUB_STEP_SUMMARY'));
+  assert.doesNotMatch(readOnlyClassificationSummary.run, /GITHUB_EVENT_PATH|github\.event\.issue|process\.env\.ISSUE_/);
   assert.ok(participant);
   assert.equal(participant.id, 'participant');
   assert.equal(participant.if, '${{ !inputs.agent_invocation }}');
