@@ -11,6 +11,15 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add source-only PostgreSQL active-time reservations for operation budgets.
+  The store charges a controller attempt before work and admits later
+  reservations only while the account execution owner holds the account and
+  database-clock time remains. The owner limits the account to one budgeted
+  operation. A renewed receipt transfers it only after shutdown and credential
+  revocation are confirmed, settling any open segment once. A lost release
+  response is reconciled by exact owner readback. Runtime integration and
+  database activation remain gated.
+
 - Show the validated route and read-only status from successful manual #60
   classification runs in a sanitized Actions step summary. No issue content is
   included.
@@ -81,7 +90,7 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 - Version-2 attempt receipts identify configured limits, budget stops and operator recovery actions while excluding provider diagnostics and retaining unknown policy limits as unknown.
 
-- A source-only operation budget ledger proposes durable shared counters bound to native origin, immutable context/runtime fingerprints and a live controller lease. Disposable PostgreSQL verifies limits, concurrent reservations, restart and uncertain-response behavior. No hosted migration or runtime wiring is activated.
+- A source-only operation budget ledger proposes durable shared counters bound to native origin, immutable context/runtime fingerprints and a live controller lease. Every resource reservation also requires the exact active-time owner and positive remaining time. Disposable PostgreSQL verifies limits, concurrent reservations, restart and uncertain-response behavior. No hosted migration or runtime wiring is activated.
 
 - Operation attempts now retain schema-validated admission and terminal records in a private journal. Uncertain shutdown, settlement or attempt-issued token revocation records a hold; unresolved context and tool consumption remain explicit. Journal failure prevents model startup or disposal of recovery inputs.
 
