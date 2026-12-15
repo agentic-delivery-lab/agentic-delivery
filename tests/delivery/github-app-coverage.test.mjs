@@ -349,6 +349,17 @@ test('field audit stops and revokes the first token when catalog or canary basel
   }
 });
 
+test('field audit reports an explicit false result when installation permissions block observation', async () => {
+  const { collect, calls } = harness({ fieldMode: true, change: (request, data) => {
+    if (request.route === '/app/installations/163255060') data.permissions.issue_fields = 'write';
+    return data;
+  } });
+  const result = await collect();
+  assert.equal(result.status, 'held');
+  assert.equal(result.fieldCanariesVerified, false);
+  assert.equal(calls.some(({ route }) => route.endsWith('/access_tokens')), false);
+});
+
 test('field audit stops before the next canary when the first repository scope is unavailable', async () => {
   for (const status of [403, 404]) {
     const { collect, calls } = harness({ fieldMode: true, change: (request, data) =>

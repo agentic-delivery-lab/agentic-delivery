@@ -242,6 +242,7 @@ export async function collectGithubAppCoverage({ env = process.env, fetchImpl = 
     schemaVersion: 1, evidenceClass: fieldMode ? 'live-app-field-catalog' : 'live-app-metadata', observedAt: new Date(now()).toISOString(),
     source: { issue: 60, repository: env.GITHUB_REPOSITORY, repositoryId: 1358455028, commit: sourceCommit, actorId: env.GITHUB_ACTOR_ID, triggeringActor: env.GITHUB_TRIGGERING_ACTOR, runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT },
     status: 'held', installation: null, allRepositoriesSelected: null, currentFactorySetCoverageVerified: false,
+    ...(fieldMode ? { fieldCanariesVerified: false } : {}),
     installationTokenCleanupConfirmed: true, repositoryMutationsRequested: false, runtimeAdmissionAuthorized: false,
     repositories: selectedTargets.map(target => ({ repositoryId: target.repositoryId, expectedFullName: target.fullName, status: 'not-queried', installationTokenRevoked: null })),
   };
