@@ -654,6 +654,10 @@ they do not authorize migration, alter that issue's scope, or close it.
 
 ### Fixed
 
+- [Issue #59](https://github.com/agentic-delivery-lab/agentic-delivery/issues/59)
+  verifies new first-parent commits against GitHub's exact merged pull-request
+  association so PR-backed squash commits are not mislabeled as direct pushes.
+
 - [Issue #105](https://github.com/agentic-delivery-lab/agentic-delivery/issues/105) allows the reusable Architecture workflow to validate the supported 0.1.1 release contract while retaining the earlier contract set.
 
 - Preserve the validated read-only decision when the central workflow runs a

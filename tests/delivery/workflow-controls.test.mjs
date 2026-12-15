@@ -30,6 +30,28 @@ async function historyFixture(t) {
   return root;
 }
 
+const githubRepository = 'agentic-delivery-lab/agentic-delivery';
+
+function mergedPullRequestFor(commitSha, {
+  state = 'closed',
+  mergedAt = '2026-12-15T10:00:00Z',
+  baseRef = 'main',
+  baseRepository = githubRepository,
+  mergeCommitSha = commitSha,
+} = {}) {
+  return {
+    number: 123,
+    state,
+    merged_at: mergedAt,
+    merge_commit_sha: mergeCommitSha,
+    base: {
+      ref: baseRef,
+      repo: { full_name: baseRepository },
+    },
+    html_url: 'https://github.com/agentic-delivery-lab/agentic-delivery/pull/123',
+  };
+}
+
 test('validates pull-request titles through commitlint and Gitmoji', async () => {
   const runCommitlint = async () => ({ status: 0, stdout: '', stderr: '' });
   await validatePullRequestTitle({
@@ -65,7 +87,7 @@ test('rejects missing pull-request title usage', async () => {
   assert.match(result.stderr, /PR_TITLE is required/);
 });
 
-test('rejects direct commits on main and accepts an empty merge-only range', async (t) => {
+test('rejects direct commits and accepts merge commits and squash commits produced by merged PRs', async (t) => {
   const root = await historyFixture(t);
   const base = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
   await writeFile(path.join(root, 'direct.txt'), 'direct\n');
@@ -73,8 +95,14 @@ test('rejects direct commits on main and accepts an empty merge-only range', asy
   await git(root, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'docs: 📝 direct change']);
   const directHead = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
   await assert.rejects(
-    validateMainHistory({ base, head: directHead, repositoryRoot: root }),
-    (error) => error.exitCode === 1 && /non-merge first-parent commits/.test(error.message),
+    validateMainHistory({
+      base,
+      head: directHead,
+      repositoryRoot: root,
+      env: { GITHUB_REPOSITORY: githubRepository },
+      listPullRequests: async () => [],
+    }),
+    (error) => error.exitCode === 1 && /not the result of a merged pull request to main/.test(error.message),
   );
 
   await git(root, ['switch', '--quiet', '-c', 'side-branch']);
@@ -84,7 +112,101 @@ test('rejects direct commits on main and accepts an empty merge-only range', asy
   await git(root, ['switch', '--quiet', 'main']);
   await git(root, ['merge', '--quiet', '--no-ff', 'side-branch', '-m', "Merge branch 'side-branch' into main"]);
   const mergeHead = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
-  await validateMainHistory({ base: directHead, head: mergeHead, repositoryRoot: root });
+  await validateMainHistory({
+    base: directHead,
+    head: mergeHead,
+    repositoryRoot: root,
+    env: { GITHUB_REPOSITORY: githubRepository },
+    listPullRequests: async (sha) => sha === mergeHead ? [mergedPullRequestFor(sha)] : [],
+  });
+
+  const squashBase = mergeHead;
+  await writeFile(path.join(root, 'squashed.txt'), 'reviewed through a pull request\n');
+  await git(root, ['add', 'squashed.txt']);
+  await git(root, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'feat: ✨ squash-merged reviewed change']);
+  const squashHead = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+  await validateMainHistory({
+    base: squashBase,
+    head: squashHead,
+    repositoryRoot: root,
+    env: { GITHUB_REPOSITORY: githubRepository },
+    listPullRequests: async (sha) => sha === squashHead ? [mergedPullRequestFor(sha)] : [],
+  });
+
+  await assert.rejects(
+    validateMainHistory({
+      base: squashBase,
+      head: squashHead,
+      repositoryRoot: root,
+      env: { GITHUB_REPOSITORY: githubRepository },
+      listPullRequests: async (sha) => sha === squashHead
+        ? [mergedPullRequestFor(sha, { mergeCommitSha: base })]
+        : [],
+    }),
+    (error) => error.exitCode === 1 && /not the result of a merged pull request to main/.test(error.message),
+  );
+
+  for (const invalidPullRequest of [
+    mergedPullRequestFor(squashHead, { baseRef: 'release' }),
+    mergedPullRequestFor(squashHead, { baseRepository: 'agentic-delivery-lab/other-repository' }),
+    mergedPullRequestFor(squashHead, { state: 'open', mergedAt: null }),
+  ]) {
+    await assert.rejects(
+      validateMainHistory({
+        base: squashBase,
+        head: squashHead,
+        repositoryRoot: root,
+        env: { GITHUB_REPOSITORY: githubRepository },
+        listPullRequests: async () => [invalidPullRequest],
+      }),
+      (error) => error.exitCode === 1 && /not the result of a merged pull request to main/.test(error.message),
+    );
+  }
+});
+
+test('checks merged PR association through GitHub and fails closed on API errors', async (t) => {
+  const root = await historyFixture(t);
+  const base = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+  await writeFile(path.join(root, 'reviewed.txt'), 'reviewed\n');
+  await git(root, ['add', 'reviewed.txt']);
+  await git(root, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'docs: 📝 reviewed change']);
+  const head = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+  const env = {
+    GH_TOKEN: 'fixture-token',
+    GITHUB_API_URL: 'https://api.github.com',
+    GITHUB_REPOSITORY: githubRepository,
+  };
+  let request;
+  await validateMainHistory({
+    base,
+    head,
+    repositoryRoot: root,
+    env,
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return { ok: true, json: async () => [mergedPullRequestFor(head)] };
+    },
+  });
+  assert.equal(request.url, `https://api.github.com/repos/${githubRepository}/commits/${head}/pulls?per_page=100`);
+  assert.equal(request.options.headers.Authorization, 'Bearer fixture-token');
+  assert.equal(request.options.headers.Accept, 'application/vnd.github+json');
+
+  await assert.rejects(
+    validateMainHistory({
+      base,
+      head,
+      repositoryRoot: root,
+      env,
+      fetchImpl: async () => ({ ok: false, status: 403 }),
+    }),
+    (error) => error.exitCode === 2 && /GitHub returned HTTP 403/.test(error.message),
+  );
+});
+
+test('accepts an empty first-parent range without requiring GitHub access', async (t) => {
+  const root = await historyFixture(t);
+  const head = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+  await validateMainHistory({ base: head, head, repositoryRoot: root });
 });
 
 test('parses current configuration and rejects malformed JSON/YAML', async (t) => {

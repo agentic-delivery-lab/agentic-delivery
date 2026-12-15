@@ -225,6 +225,8 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: node scripts/validate-main-history.mjs "$BASE_SHA" "$HEAD_SHA"
 
       - name: Run repository tests
