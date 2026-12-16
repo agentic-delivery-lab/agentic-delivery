@@ -11,6 +11,11 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add a managed Linux workspace command that uses the pinned workspace guard
+  for linked worktree start, inherited use leases and exact-tip cleanup.
+  Unknown owners, active consumers, unmerged work and retained remote refs
+  hold cleanup. This does not activate the delivery runner's workspace profile.
+
 - Add source-only PostgreSQL active-time reservations for operation budgets.
   The store charges a controller attempt before work and admits later
   reservations only while the account execution owner holds the account and
