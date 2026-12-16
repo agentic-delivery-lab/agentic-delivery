@@ -604,10 +604,16 @@ that this operation no longer owns the account and its segment is settled
 before the caller proceeds. Recovery requires a renewed live
 receipt for the same source Issue and immutable pins, plus confirmed shutdown
 and credential revocation. One database statement settles any open segment and
-transfers the owner to the renewed run fence only when the complete active
-segment fence matches across the budget and owner rows; mismatched markers hold.
+transfers the owner to the renewed run fence only when the confirmed previous
+owner and segment still match the budget and owner rows. A later owner or
+segment holds the transfer.
 Receipt expiry alone never clears the previous owner. Retrying after a lost
 response under that same fence does not charge the segment twice.
+Recovery reads the original operation identity and consumption from the
+durable record when the local checkpoint is unavailable. It checks the source
+and pinned hashes, rejects incomplete consumption or segment records, and binds
+the ownership transfer to the recovered operation ID. This read does not
+authorize execution or reconstruct a missing Codex session.
 
 Real GitHub Actions delivery now holds with `OPERATION_ADMISSION_HOLD`
 before a new operation identity, App token, model process or protected write.

@@ -14,6 +14,7 @@ if (databaseUrl) {
 }
 const enabled = Boolean(socket || databaseUrl);
 function literal(value) {
+  if (value === null) return 'NULL';
   if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
   if (typeof value === 'string') return `'${value.replaceAll("'", "''")}'`;
   throw new Error('Unsupported disposable-fixture parameter.');
@@ -34,8 +35,13 @@ const client = { query:async (statement,values) => {
   // The fixture returns only UUID/hex/numeric/timestamp columns, never CSV text payloads.
   const [header,...lines] = output.split(/\r?\n/);
   const columns = header.split(',');
+  const nullableBudgetFields = new Set(['active_time_receipt_replay_key','active_time_lease_token',
+    'active_time_owner_run_id','active_time_owner_run_attempt','active_time_started_at','active_time_spent_ms','active_time_request_key']);
   return lines.filter(Boolean).map((line) => Object.fromEntries(line.split(',').map((value,index) =>
-    [columns[index], /^(model_turns|validation_attempts|controller_attempts|active_time_spent_ms|active_time_remaining_ms)$/.test(columns[index]) ? Number(value) : value])));
+    [columns[index], value === '' && (statement.startsWith('SELECT b.* FROM public.delivery_operation_budgets AS b')
+      || statement.startsWith('SELECT e.receipt_replay_key,e.lease_token,e.workflow_run_id,e.workflow_run_attempt'))
+      && nullableBudgetFields.has(columns[index]) ? null
+      : /^(model_turns|validation_attempts|controller_attempts|active_time_spent_ms|active_time_remaining_ms)$/.test(columns[index]) ? Number(value) : value])));
 } };
 const key = (value) => createHash('sha256').update(value).digest('hex');
 
@@ -205,6 +211,8 @@ test('real PostgreSQL active time has fenced single-owner start and confirmed se
   await store.releaseExecutionOwnership(scope,fence,{shutdownConfirmed:true,tokenRevocationConfirmed:true});
   await databaseQuery(`UPDATE public.delivery_operation_budgets SET active_time_spent_ms=NULL WHERE operation_id=$1::uuid`,[scope.operationId]);
   await assert.rejects(store.initialize(scope,{model:0,validation:0,controller:0,activeTimeMs:0},fence),/readmission/);
+  const {operationId, ...recoveryScope} = scope;
+  await assert.rejects(store.recoverBudgetIdentity(recoveryScope,fence),/readmission/);
   assert.equal((await store.reserve(scope,'model',key('unknown-active-time'),fence)).allowed,false);
 });
 
@@ -322,6 +330,10 @@ test('real PostgreSQL account execution owner recovery settles an interrupted se
   await store.initialize(scope,zero,oldFence);
   assert.equal((await store.claimExecutionOwnership(scope,oldFence)).allowed,true);
   assert.equal((await store.startActiveTime(scope,key('recovery-old-segment'),oldFence)).allowed,true);
+  let previousOwner = await store.observeExecutionOwnerForRecovery(identity,oldFence);
+  assert.deepEqual(previousOwner.fence,oldFence);
+  assert.equal(previousOwner.activeTimeRequestKey,key('recovery-old-segment'));
+  const confirmed = {previousOwner,shutdownConfirmed:true,tokenRevocationConfirmed:true};
   await databaseQuery("UPDATE public.delivery_operation_execution_owners " +
     "SET active_time_started_at=active_time_started_at+interval '1 millisecond' " +
     "WHERE owner_key='factory-account' AND operation_id=$1::uuid",[operationId]);
@@ -332,19 +344,27 @@ test('real PostgreSQL account execution owner recovery settles an interrupted se
     "WHERE e.owner_key='factory-account' AND e.operation_id=b.operation_id AND e.operation_id=$1::uuid",
   [operationId]);
   assert.equal((await store.recoverExecutionOwnership(identity,oldFence,
-    {shutdownConfirmed:true,tokenRevocationConfirmed:true})).allowed,false);
+    confirmed)).allowed,false);
+  const staleSegment = previousOwner;
+  await store.settleActiveTime(scope,oldFence,{shutdownConfirmed:true});
+  assert.equal((await store.startActiveTime(scope,key('recovery-second-segment'),oldFence)).allowed,true);
+  previousOwner = await store.observeExecutionOwnerForRecovery(identity,oldFence);
+  confirmed.previousOwner = previousOwner;
   await new Promise((resolve) => setTimeout(resolve,20));
   await databaseQuery(`UPDATE public.webhook_controller_receipts
     SET lease_expires_at=clock_timestamp()-interval '1 second',expires_at=clock_timestamp()-interval '1 second'
     WHERE replay_key=$1`,[oldFence.replayKey]);
   await insertReceipt(newFence);
-  assert.equal((await store.recoverExecutionOwnership({...identity,runtimeSha256:'e'.repeat(64)},newFence,
-    {shutdownConfirmed:true,tokenRevocationConfirmed:true})).allowed,false);
+  assert.equal((await store.recoverExecutionOwnership(identity,newFence,
+    {...confirmed,previousOwner:staleSegment})).allowed,false, 'a stale segment cannot settle a later segment of the same owner');
+  assert.deepEqual(await store.observeExecutionOwnerForRecovery(identity,newFence),previousOwner);
+  await assert.rejects(store.recoverExecutionOwnership({...identity,runtimeSha256:'e'.repeat(64)},newFence,
+    confirmed),/readmission/);
   await databaseQuery("UPDATE public.delivery_operation_execution_owners " +
     "SET active_time_started_at=active_time_started_at+interval '1 millisecond' " +
     "WHERE owner_key='factory-account' AND operation_id=$1::uuid",[operationId]);
   assert.equal((await store.recoverExecutionOwnership(identity,newFence,
-    {shutdownConfirmed:true,tokenRevocationConfirmed:true})).allowed,false);
+    confirmed)).allowed,false);
   await databaseQuery("UPDATE public.delivery_operation_execution_owners AS e " +
     "SET active_time_started_at=b.active_time_started_at " +
     "FROM public.delivery_operation_budgets AS b " +
@@ -352,18 +372,19 @@ test('real PostgreSQL account execution owner recovery settles an interrupted se
   [operationId]);
 
   const uncertain = new OperationBudgetStore({client:{query:async (statement,values) => {
-    await client.query(statement,values);
-    throw new Error('Fixture response lost after ownership recovery');
+    const result = await client.query(statement,values);
+    if (statement.startsWith('WITH candidate')) throw new Error('Fixture response lost after ownership recovery');
+    return result;
   }} });
   await assert.rejects(uncertain.recoverExecutionOwnership(identity,newFence,
-    {shutdownConfirmed:true,tokenRevocationConfirmed:true}),/uncertain/);
+    confirmed),/uncertain/);
   const recovered = await store.recoverExecutionOwnership(identity,newFence,
-    {shutdownConfirmed:true,tokenRevocationConfirmed:true});
+    confirmed);
   assert.equal(recovered.allowed,true);
   const settledMs = Number(recovered.ownership.active_time_spent_ms);
   assert.ok(settledMs > 0);
   const replayed = await store.recoverExecutionOwnership(identity,newFence,
-    {shutdownConfirmed:true,tokenRevocationConfirmed:true});
+    confirmed);
   assert.equal(Number(replayed.ownership.active_time_spent_ms),settledMs);
   const ownerReadback = await client.query(`SELECT e.receipt_replay_key,e.lease_token,e.workflow_run_id,
       e.workflow_run_attempt,e.active_time_request_key,b.active_time_started_at,b.active_time_spent_ms
@@ -380,7 +401,19 @@ test('real PostgreSQL account execution owner recovery settles an interrupted se
   assert.equal(Number(ownerReadback[0].active_time_spent_ms),settledMs);
   assert.equal((await store.startActiveTime(scope,key('old-fence-after-recovery'),oldFence)).allowed,false);
   assert.equal((await store.startActiveTime(scope,key('new-fence-after-recovery'),newFence)).allowed,true);
+  const thirdFence = {replayKey:`budget-recovery-third:${randomUUID()}`,leaseToken:'727:1',workflowRunId:'727',workflowRunAttempt:1};
+  await insertReceipt(thirdFence);
+  assert.equal((await store.recoverExecutionOwnership(identity,thirdFence,confirmed)).allowed,false,
+    'stale confirmation for the first owner cannot displace the active second owner');
+  assert.equal((await store.remainingActiveTime(scope,newFence)).remainingMs > 0,true);
   await store.settleActiveTime(scope,newFence,{shutdownConfirmed:true});
+  const settledOwner = await store.observeExecutionOwnerForRecovery(identity,newFence);
+  assert.deepEqual(settledOwner,{
+    fence:newFence,activeTimeRequestKey:null,activeTimeStartedAt:null,
+  });
+  assert.equal((await store.recoverExecutionOwnership(identity,thirdFence,{
+    previousOwner:settledOwner,shutdownConfirmed:true,tokenRevocationConfirmed:true,
+  })).allowed,true);
   const lostReleaseResponse = new OperationBudgetStore({client:{query:async (statement,values) => {
     const result = await client.query(statement,values);
     if (statement.startsWith('DELETE FROM public.delivery_operation_execution_owners')) {
@@ -388,8 +421,8 @@ test('real PostgreSQL account execution owner recovery settles an interrupted se
     }
     return result;
   }}});
-  assert.deepEqual(await lostReleaseResponse.releaseExecutionOwnership(scope,newFence,
-    {shutdownConfirmed:true,tokenRevocationConfirmed:true}),
+  assert.deepEqual(await lostReleaseResponse.releaseExecutionOwnership(scope,thirdFence,
+    confirmed),
   {released:true,operationId:scope.operationId,reconciled:true});
 });
 
@@ -429,6 +462,10 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
     const observed = await store.observeForRecovery(recoveryScope,oldFence);
     assert.equal(observed.operation_id,operationId);
     assert.equal(observed.model_turns,1);assert.equal(observed.validation_attempts,1);assert.equal(observed.controller_attempts,3);
+    const restored = await store.recoverBudgetIdentity(recoveryScope,oldFence);
+    assert.deepEqual(restored.scope,scope);
+    assert.deepEqual(restored.consumption,{model:1,validation:1,controller:3,activeTimeMs:settledActiveTimeMs});
+    assert.equal(restored.unsettled,false);
     for (const changed of [{repositoryId:'102'}, {issue:scope.issue+100}, {policySha256:'e'.repeat(64)},
       {contextSha256:'e'.repeat(64)}, {runtimeSha256:'e'.repeat(64)}, {controllerCommit:'e'.repeat(40)}]) {
       await assert.rejects(store.observeForRecovery({...recoveryScope,...changed},oldFence),/readmission/);
@@ -459,6 +496,9 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
     // A restarted caller with no local counters may recover the exact operation,
     // but cannot replace its identity or replenish spent capacity.
     const restarted = new OperationBudgetStore({client});
+    const recovered = await restarted.recoverBudgetIdentity(recoveryScope,nextFence);
+    assert.deepEqual(recovered.scope,scope);
+    assert.deepEqual(recovered.consumption,restored.consumption);
     await assert.rejects(restarted.initialize({...scope,operationId:randomUUID()},zero,nextFence),/readmission/);
     const retained = await restarted.initialize(scope,zero,nextFence);
     assert.equal((await restarted.claimExecutionOwnership(scope,nextFence)).allowed,true);

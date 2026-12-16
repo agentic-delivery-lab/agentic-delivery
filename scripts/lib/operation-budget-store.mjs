@@ -8,6 +8,7 @@ const resources = Object.freeze({
 const scopeKeys = ['operationId','repositoryId','issue','controllerCommit','policySha256','contextSha256','runtimeSha256'];
 const recoveryScopeKeys = scopeKeys.slice(1);
 const hex = (value, length) => typeof value === 'string' && new RegExp(`^[0-9a-f]{${length}}$`).test(value);
+const operationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const hold = (message) => Object.assign(new Error(message), {code:'OPERATION_BUDGET_HOLD'});
 const exact = (value, keys) => value && typeof value === 'object' && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value,key));
 function inputs(scope, fence, {recovery = false} = {}) {
@@ -20,6 +21,19 @@ function inputs(scope, fence, {recovery = false} = {}) {
     || !/^[1-9][0-9]*$/.test(fence.workflowRunId) || !Number.isSafeInteger(fence.workflowRunAttempt) || fence.workflowRunAttempt < 1
     || fence.leaseToken !== `${fence.workflowRunId}:${fence.workflowRunAttempt}`) throw hold('Operation budget lease identity is invalid.');
   return [...keys.map((key) => scope[key]),fence.replayKey,fence.leaseToken,fence.workflowRunId,fence.workflowRunAttempt];
+}
+function validatePreviousOwner(scope, previousOwner) {
+  if (!exact(previousOwner,['fence','activeTimeRequestKey','activeTimeStartedAt'])) {
+    throw hold('Previous execution owner evidence is incomplete; preserve the account execution owner.');
+  }
+  inputs(scope,previousOwner.fence,{recovery:true});
+  const { activeTimeRequestKey, activeTimeStartedAt } = previousOwner;
+  if (!((activeTimeRequestKey === null && activeTimeStartedAt === null)
+    || (hex(activeTimeRequestKey,64) && typeof activeTimeStartedAt === 'string'
+      && activeTimeStartedAt.length <= 64 && Number.isFinite(Date.parse(activeTimeStartedAt))))) {
+    throw hold('Previous execution segment evidence is incomplete; preserve the account execution owner.');
+  }
+  return previousOwner;
 }
 const scopeMatch = `b.operation_id = $1::uuid AND b.origin_repository_id = $2::bigint AND b.source_issue_number = $3::integer
   AND b.controller_commit = $4 AND b.policy_sha256 = $5 AND b.context_sha256 = $6 AND b.runtime_sha256 = $7`;
@@ -80,6 +94,53 @@ export class OperationBudgetStore {
             AND r.controller_commit = $3 AND r.workflow_run_id = $9 AND r.workflow_run_attempt = $10::integer)`, values);
     if (rows.length !== 1) throw hold('Operation budget identity, lease or consumption requires readmission.');
     return rows[0];
+  }
+  // Recover the identity from the durable ledger after loss of the local root.
+  // The caller must independently admit the source, pins and current receipt.
+  // This read does not claim ownership or authorize execution.
+  async recoverBudgetIdentity(scope, fence) {
+    const row = await this.observeForRecovery(scope, fence);
+    const integer = (value, limit = Number.MAX_SAFE_INTEGER) => {
+      if (typeof value !== 'number' && (typeof value !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(value))) {
+        throw hold('Operation consumption is unknown; preserve the durable record for readmission.');
+      }
+      const number = Number(value);
+      if (!Number.isSafeInteger(number) || number < 0 || number > limit) {
+        throw hold('Operation consumption is invalid; preserve the durable record for readmission.');
+      }
+      return number;
+    };
+    if (!row || typeof row.operation_id !== 'string' || !operationIdPattern.test(row.operation_id)
+      || String(row.origin_repository_id) !== scope.repositoryId || Number(row.source_issue_number) !== scope.issue
+      || row.controller_commit !== scope.controllerCommit || row.policy_sha256 !== scope.policySha256
+      || row.context_sha256 !== scope.contextSha256 || row.runtime_sha256 !== scope.runtimeSha256) {
+      throw hold('Operation identity differs from the admitted source; preserve the durable record for readmission.');
+    }
+    const consumption = {
+      model: integer(row.model_turns, resources.model.limit),
+      validation: integer(row.validation_attempts, resources.validation.limit),
+      controller: integer(row.controller_attempts, resources.controller.limit),
+      activeTimeMs: integer(row.active_time_spent_ms),
+    };
+    const segment = [row.active_time_receipt_replay_key, row.active_time_lease_token,
+      row.active_time_owner_run_id, row.active_time_owner_run_attempt, row.active_time_started_at];
+    if (['active_time_receipt_replay_key', 'active_time_lease_token', 'active_time_owner_run_id',
+      'active_time_owner_run_attempt', 'active_time_started_at'].some((key) => !Object.hasOwn(row, key))) {
+      throw hold('Operation active segment is unknown; preserve the durable record for readmission.');
+    }
+    const unsettled = segment.some((value) => value != null);
+    if (unsettled && (typeof segment[0] !== 'string' || !segment[0] || segment[0].length > 256
+      || typeof segment[2] !== 'string' || !/^[1-9][0-9]*$/.test(segment[2])
+      || !Number.isSafeInteger(Number(segment[3])) || Number(segment[3]) < 1
+      || segment[1] !== `${segment[2]}:${Number(segment[3])}`
+      || !Number.isFinite(Date.parse(segment[4])))) {
+      throw hold('Operation active segment is incomplete; preserve the durable record for readmission.');
+    }
+    return {
+      scope: { operationId: row.operation_id, ...scope },
+      consumption,
+      unsettled,
+    };
   }
   async initialize(scope, consumed, fence) {
     const values = inputs(scope,fence);
@@ -257,18 +318,46 @@ export class OperationBudgetStore {
     if (rows.length !== 1) throw hold('Operation active-time settlement is uncertain; preserve the reservation for reconciliation.');
     return rows[0];
   }
-  async recoverExecutionOwnership(scope, fence, {shutdownConfirmed, tokenRevocationConfirmed} = {}) {
-    // The trusted caller must verify both facts; receipt expiry is not proof
-    // that the previous process stopped or that its issued credentials are revoked.
+  // Observe the exact owner and segment for independent shutdown and credential
+  // verification. The observation alone never authorizes a transfer.
+  async observeExecutionOwnerForRecovery(scope, fence) {
+    const values = inputs(scope,fence,{recovery:true});
+    const rows = await this.query(`SELECT e.receipt_replay_key,e.lease_token,e.workflow_run_id,e.workflow_run_attempt,
+        e.active_time_request_key,e.active_time_started_at::text AS active_time_started_at
+      FROM public.delivery_operation_budgets AS b
+      JOIN public.delivery_operation_execution_owners AS e ON e.operation_id = b.operation_id
+      WHERE b.origin_repository_id = $1::bigint AND b.source_issue_number = $2::integer
+        AND b.controller_commit = $3 AND b.policy_sha256 = $4 AND b.context_sha256 = $5 AND b.runtime_sha256 = $6
+        AND b.active_time_spent_ms IS NOT NULL AND e.owner_key = 'factory-account'
+        AND e.origin_repository_id = $1::bigint AND e.source_issue_number = $2::integer
+        AND (${executionSegmentMatch})
+        AND EXISTS (SELECT 1 FROM public.webhook_controller_receipts AS r WHERE ${recoveryFenceMatch})`,values);
+    if (rows.length !== 1) throw hold('Previous execution owner requires readmission.');
+    const row = rows[0];
+    return validatePreviousOwner(scope,{
+      fence: { replayKey:row.receipt_replay_key, leaseToken:row.lease_token,
+        workflowRunId:row.workflow_run_id, workflowRunAttempt:Number(row.workflow_run_attempt) },
+      activeTimeRequestKey:row.active_time_request_key, activeTimeStartedAt:row.active_time_started_at,
+    });
+  }
+  async recoverExecutionOwnership(scope, fence, {previousOwner, shutdownConfirmed, tokenRevocationConfirmed} = {}) {
+    // Both confirmations must refer to this exact previous owner and segment.
+    // Receipt expiry does not establish either fact.
     if (shutdownConfirmed !== true || tokenRevocationConfirmed !== true) {
       throw hold('Previous execution shutdown or credential revocation is unconfirmed; preserve the account execution owner.');
     }
     const values = inputs(scope,fence,{recovery:true});
+    validatePreviousOwner(scope,previousOwner);
+    const { activeTimeRequestKey, activeTimeStartedAt } = previousOwner;
+    // Recover the durable identity without relying on a surviving local checkpoint.
+    // Bind the transfer to that same identity even if the row changes after the read.
+    const recovered = await this.recoverBudgetIdentity(scope, fence);
     const rows = await this.query(`WITH candidate AS MATERIALIZED (
       SELECT b.operation_id
       FROM public.delivery_operation_budgets AS b
       JOIN public.delivery_operation_execution_owners AS e ON e.operation_id = b.operation_id
       WHERE b.origin_repository_id = $1::bigint AND b.source_issue_number = $2::integer
+        AND b.operation_id = $11::uuid
         AND b.controller_commit = $3 AND b.policy_sha256 = $4 AND b.context_sha256 = $5 AND b.runtime_sha256 = $6
         AND b.active_time_spent_ms IS NOT NULL
         AND (b.active_time_started_at IS NULL OR statement_timestamp() >= b.active_time_started_at)
@@ -276,8 +365,12 @@ export class OperationBudgetStore {
         AND (${executionSegmentMatch})
         AND ((e.receipt_replay_key = $7 AND e.lease_token = $8 AND e.workflow_run_id = $9
               AND e.workflow_run_attempt = $10::integer AND b.active_time_started_at IS NULL)
-          OR e.receipt_replay_key <> $7 OR e.lease_token <> $8 OR e.workflow_run_id <> $9
-          OR e.workflow_run_attempt <> $10::integer)
+          OR ((e.receipt_replay_key, e.lease_token, e.workflow_run_id, e.workflow_run_attempt)
+                <> ($7, $8, $9, $10::integer)
+            AND e.receipt_replay_key = $12 AND e.lease_token = $13 AND e.workflow_run_id = $14
+            AND e.workflow_run_attempt = $15::integer
+            AND e.active_time_request_key IS NOT DISTINCT FROM $16::text
+            AND e.active_time_started_at IS NOT DISTINCT FROM $17::timestamptz))
         AND EXISTS (SELECT 1 FROM public.webhook_controller_receipts AS r WHERE ${recoveryFenceMatch})
       FOR UPDATE OF b,e
     ), settled AS (
@@ -304,7 +397,9 @@ export class OperationBudgetStore {
       WHERE e.owner_key = 'factory-account' AND e.operation_id = settled.operation_id
       RETURNING e.owner_key,e.operation_id
     ) SELECT ownership.owner_key,ownership.operation_id,settled.active_time_spent_ms
-      FROM ownership JOIN settled USING (operation_id)`,values);
+      FROM ownership JOIN settled USING (operation_id)`,[...values,recovered.scope.operationId,
+        previousOwner.fence.replayKey,previousOwner.fence.leaseToken,previousOwner.fence.workflowRunId,
+        previousOwner.fence.workflowRunAttempt,activeTimeRequestKey,activeTimeStartedAt]);
     return rows.length === 1 ? {allowed:true,ownership:rows[0]} : {allowed:false};
   }
   async releaseExecutionOwnership(scope, fence, {shutdownConfirmed, tokenRevocationConfirmed} = {}) {

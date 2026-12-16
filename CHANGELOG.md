@@ -675,6 +675,10 @@ they do not authorize migration, alter that issue's scope, or close it.
 
 ### Fixed
 
+- Recover the operation identity and validate durable consumption before
+  transferring the account execution owner. Bind the transfer to the recovered
+  operation ID and the confirmed previous owner and segment.
+
 - [Issue #59](https://github.com/agentic-delivery-lab/agentic-delivery/issues/59)
   verifies new first-parent commits against GitHub's exact merged pull-request
   association so PR-backed squash commits are not mislabeled as direct pushes.
