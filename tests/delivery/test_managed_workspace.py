@@ -71,6 +71,41 @@ class ManagedWorkspaceTests(unittest.TestCase):
         self.tip = self.git('rev-parse', 'HEAD')
         self.git('update-ref', 'refs/remotes/origin/main', self.tip)
 
+    def test_read_only_clean_check_requires_exact_local_and_remote_state(self):
+        inspector = managed.ManagedWorkspace(self.root, 'example/repo', 42, None, None, self.guard, self.host)
+        original = managed.git
+        remote = f'{self.base}\trefs/heads/main\n'.encode()
+        def observed(root, *args, **kwargs):
+            if args[0] == 'ls-remote':
+                return remote
+            return original(root, *args, **kwargs)
+        before = self.git('show-ref')
+        with patch.object(managed, 'git', side_effect=observed):
+            self.assertEqual(inspector.check()['status'], 'clean')
+            self.assertEqual(self.git('show-ref'), before)
+            (self.root / 'file.txt').write_text('local edit\n')
+            self.assertIn('primary-not-clean-or-synchronized', inspector.check()['reasons'])
+            self.git('restore', 'file.txt')
+            remote += f'{self.base}\trefs/heads/other\n'.encode()
+            self.assertIn('additional-or-mismatched-remote-heads', inspector.check()['reasons'])
+            remote = b''
+            self.assertEqual(inspector.check()['status'], 'held')
+            self.assertEqual(self.git('show-ref'), before)
+
+    def test_clean_check_preserves_linked_work_and_local_refs(self):
+        inspector = managed.ManagedWorkspace(self.root, 'example/repo', 42, None, None, self.guard, self.host)
+        self.workspace.start()
+        original = managed.git
+        def observed(root, *args, **kwargs):
+            if args[0] == 'ls-remote':
+                return f'{self.base}\trefs/heads/main\n'.encode()
+            return original(root, *args, **kwargs)
+        with patch.object(managed, 'git', side_effect=observed):
+            result = inspector.check()
+        self.assertIn('linked-or-unknown-worktrees', result['reasons'])
+        self.assertIn('additional-local-or-tracking-refs', result['reasons'])
+        self.assertTrue(self.workspace.target.is_dir())
+
     def test_start_run_and_finish_exact_merged_work(self):
         self.integrate()
         self.assertEqual(self.workspace.run(['git', 'status', '--porcelain']), 0)

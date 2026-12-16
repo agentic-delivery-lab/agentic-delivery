@@ -844,6 +844,14 @@ guard. No exception is inferred. Remote branches still present are preserved
 for guarded hosting cleanup. Nonparticipating processes can race local
 filesystem checks; the exclusive lease coordinates participating sessions only.
 
+Use the `check` subcommand with the same root, repository, repository ID and
+guard checkout, omitting the task branch and owner. It observes the primary
+checkout, linked worktrees, local and tracking refs, stashes and native remote
+heads without fetching or changing them. It returns a nonzero exit status for
+an incomplete or non-clean state. Ignored files also hold the check, so a clean
+result covers the full local worktree. The result is a point-in-time
+observation and requires other writers to remain stopped.
+
 This command does not enroll the Actions runner or replace its operation
 admission hold. Runner integration, profile installation and end-to-end
 qualification remain separate acceptance work under Architecture #7 and

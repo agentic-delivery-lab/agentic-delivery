@@ -84,13 +84,64 @@ class ManagedWorkspace:
         self.repository, self.repository_id = repository, repository_id
         self.branch, self.owner, self.guard, self.host = branch, owner, guard, host
         self.service_monitors = service_monitors
-        match = BRANCH.fullmatch(branch)
-        if not match or not REPOSITORY.fullmatch(repository) or any(p in ('.', '..') for p in repository.split('/')) or not re.fullmatch(r'[1-9][0-9]*', str(repository_id)):
-            raise Hold('Explicit native repository identity and an issue-linked branch are required.')
+        if not REPOSITORY.fullmatch(repository) or any(p in ('.', '..') for p in repository.split('/')) or not re.fullmatch(r'[1-9][0-9]*', str(repository_id)):
+            raise Hold('Explicit native repository identity is required.')
+        if branch is None and owner is None:
+            self.issue = self.target = None
+            return
+        match = BRANCH.fullmatch(branch or '')
+        if not match:
+            raise Hold('An issue-linked branch is required.')
         if not isinstance(owner, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', owner):
             raise Hold('An explicit workspace owner is required.')
         self.issue = int(match.group(2))
         self.target = self.root.with_name(self.root.name + '.worktrees') / branch.replace('/', '-')
+
+    def check(self):
+        """Observe local and native state without fetching or changing refs."""
+        self.identity()
+        before = self.guard.read_inventory(self.root)
+        native = self.host(self.repository, '/git/ref/heads/main').get('object', {}).get('sha', '')
+        if not re.fullmatch(r'[0-9a-f]{40}', native):
+            raise Hold('The current native default is unavailable.')
+        remote = git(self.root, 'ls-remote', '--heads', f'https://github.com/{self.repository}.git',
+                     allow_empty=True, allow_stderr=True, network=True)
+        heads = {}
+        for line in remote.decode('ascii').splitlines():
+            fields = line.split('\t')
+            if len(fields) != 2 or not re.fullmatch(r'[0-9a-f]{40}', fields[0]) or not fields[1].startswith('refs/heads/') or fields[1] in heads:
+                raise Hold('The remote branch inventory is incomplete.')
+            heads[fields[1]] = fields[0]
+        after = self.guard.read_inventory(self.root)
+        if before != after or self.host(self.repository, '/git/ref/heads/main').get('object', {}).get('sha') != native:
+            raise Hold('Workspace or native default changed during inspection.')
+        reasons = []
+        worktrees = after['worktrees']
+        if len(worktrees) != 1 or pathlib.Path(worktrees[0]['path']).resolve() != self.root:
+            reasons.append('linked-or-unknown-worktrees')
+        primary = next((row for row in worktrees if pathlib.Path(row['path']).resolve() == self.root), None)
+        if (not primary or primary['inspection'] != 'inspected' or primary['branch'] != 'refs/heads/main'
+            or primary['head'] != native or primary['locked'] or primary['prunable']
+            or any(primary[key] for key in ('changes', 'ignored', 'operations', 'unsafeIndex'))):
+            reasons.append('primary-not-clean-or-synchronized')
+        refs = {row['name']: row['tip'] for row in after['refs']}
+        if refs.get('refs/heads/main') != native or refs.get('refs/remotes/origin/main') != native:
+            reasons.append('default-or-tracking-tip-differs')
+        permitted = {'refs/heads/main', 'refs/remotes/origin/main'}
+        if 'refs/remotes/origin/HEAD' in refs:
+            try:
+                symbolic = git(self.root, 'symbolic-ref', 'refs/remotes/origin/HEAD').decode().strip()
+            except Hold:
+                symbolic = ''
+            if symbolic == 'refs/remotes/origin/main' and refs['refs/remotes/origin/HEAD'] == native:
+                permitted.add('refs/remotes/origin/HEAD')
+        if any(name not in permitted and not name.startswith('refs/tags/') for name in refs):
+            reasons.append('additional-local-or-tracking-refs')
+        if after['stashes']:
+            reasons.append('saved-stashes')
+        if heads != {'refs/heads/main': native}:
+            reasons.append('additional-or-mismatched-remote-heads')
+        return {'status': 'held' if reasons else 'clean', 'defaultTip': native, 'reasons': reasons}
 
     def identity(self):
         if pathlib.Path(os.fsdecode(git(self.root, 'rev-parse', '--show-toplevel')).strip()).resolve() != self.root:
@@ -275,10 +326,13 @@ class ManagedWorkspace:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('root', 'repository', 'repository-id', 'guard-checkout', 'branch', 'owner'):
+    for name in ('root', 'repository', 'repository-id', 'guard-checkout'):
         parser.add_argument('--' + name, required=True)
+    for name in ('branch', 'owner'):
+        parser.add_argument('--' + name)
     parser.add_argument('--service-monitors', help='Explicitly admitted host service identities in a private JSON file')
     sub = parser.add_subparsers(dest='action', required=True)
+    sub.add_parser('check', help='Read-only local and remote clean-state verification')
     sub.add_parser('start')
     run = sub.add_parser('run')
     run.add_argument('command', nargs=argparse.REMAINDER)
@@ -286,6 +340,10 @@ def main():
     finish.add_argument('--pull-request', required=True, type=int)
     args = parser.parse_args()
     try:
+        if args.action == 'check' and (args.branch is not None or args.owner is not None):
+            raise Hold('A clean-state check does not select a task branch or owner.')
+        if args.action != 'check' and (not args.branch or not args.owner):
+            raise Hold('Task operations require an explicit branch and owner.')
         monitors = []
         if args.service_monitors:
             filename = pathlib.Path(args.service_monitors)
@@ -297,6 +355,10 @@ def main():
                 raise Hold('Service monitor evidence must be a list.')
         workspace = ManagedWorkspace(args.root, args.repository, args.repository_id, args.branch, args.owner,
                                      load_guard(args.guard_checkout), service_monitors=monitors)
+        if args.action == 'check':
+            result = workspace.check()
+            print(json.dumps(result))
+            return 0 if result['status'] == 'clean' else 1
         if args.action == 'run':
             return workspace.run(args.command[1:] if args.command[:1] == ['--'] else args.command)
         result = workspace.start() if args.action == 'start' else workspace.finish(args.pull_request)
