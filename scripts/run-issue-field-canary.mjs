@@ -4,20 +4,9 @@ import {createHash,randomUUID} from 'node:crypto';
 import {lstatSync,readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {FIELD_CANARY_TARGETS,runIssueFieldCanary} from './lib/issue-field-canary.mjs';
+import {FIELD_CANARY_TARGETS,ISSUE_FIELD_CANARY_QUERY,mapCanaryIssueFieldValues,runIssueFieldCanary} from './lib/issue-field-canary.mjs';
 import {GITHUB_API_VERSION,SET_ISSUE_FIELDS_MUTATION} from './lib/issue-field-api.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
-const query=`query Canary($owner:String!,$name:String!,$number:Int!,$organization:String!) {
- repository(owner:$owner,name:$name) { databaseId nameWithOwner issue(number:$number) { id number
-  issueFieldValues(first:100) { pageInfo { hasNextPage } nodes {
-   ... on IssueFieldSingleSelectValue { optionId field { ... on Node { id } } }
-  } }
- } }
- organization(login:$organization) { issueFields(first:100) { pageInfo { hasNextPage } nodes {
-  ... on Node { id } ... on IssueFieldCommon { name dataType }
-  ... on IssueFieldSingleSelect { options { id name } }
- } } }
-}`;
 export function parseCanaryArguments(args) {
  const parsed={apply:false};const seen=new Set();
  for(let i=0;i<args.length;i++) {
@@ -58,18 +47,21 @@ export async function runInteractiveCanaries(options) {
  const operationId=randomUUID();const results=[];let ordinal=0;
  for(const target of FIELD_CANARY_TARGETS) {
   const read=async()=>{
-   const data=graphql(query,{owner:'agentic-delivery-lab',name:target.repository.split('/')[1],number:target.issueNumber,organization:'agentic-delivery-lab'});
+   const data=graphql(ISSUE_FIELD_CANARY_QUERY,{owner:'agentic-delivery-lab',name:target.repository.split('/')[1],number:target.issueNumber,organization:'agentic-delivery-lab'});
    const repo=data.repository;const issue=repo?.issue;const fields=data.organization?.issueFields;
-   if(!issue || issue.issueFieldValues?.pageInfo?.hasNextPage!==false || fields?.pageInfo?.hasNextPage!==false)throw new Error('Canary metadata is missing or truncated.');
+   if(!issue || fields?.pageInfo?.hasNextPage!==false)throw new Error('Canary metadata is missing, changed or truncated.');
    return {repository:repo.nameWithOwner,repositoryId:String(repo.databaseId),issueNumber:issue.number,issueId:issue.id,
-    fieldDefinitions:fields.nodes,fieldValues:issue.issueFieldValues.nodes.map(v=>({fieldId:v.field?.id,optionId:v.optionId}))};
+    fieldDefinitions:fields.nodes,fieldValues:mapCanaryIssueFieldValues(issue.issueFieldValues),
+    targetEligible:issue.state==='CLOSED'&&issue.issueType===null,valueCanWrite:issue.viewerCanSetFields===true};
   };
   const write=async issueFields=>graphql(SET_ISSUE_FIELDS_MUTATION,{input:{issueId:target.issueId,issueFields,clientMutationId:`${operationId}-${++ordinal}`}});
   const saveEvidence=async event=>{
    const record={schemaVersion:1,operationId,sourceIssue:60,sourceCommit,bindingSha256,actorId:String(actor.id),observedAt:new Date().toISOString(),...event};
    writeFileSync(path.join(directory,`${operationId}-${String(++ordinal).padStart(3,'0')}.json`),JSON.stringify(record,null,2)+'\n',{mode:0o600,flag:'wx'});
   };
-  const result=await runIssueFieldCanary({target,read,write,saveEvidence,actorId:String(actor.id),bindings,apply:options.apply,verifyExistingOptions:options.verifyExistingOptions});
+  const result=await runIssueFieldCanary({target,read,write,saveEvidence,actorId:String(actor.id),bindings,apply:options.apply,
+   verifyExistingOptions:options.verifyExistingOptions,isTargetEligible:value=>value?.targetEligible===true,
+   valueCanWrite:value=>value?.valueCanWrite===true});
   results.push({repositoryId:target.repositoryId,issueNumber:target.issueNumber,...result});
  }
  return {schemaVersion:1,operationId,sourceCommit,bindingSha256,mode:options.apply?'operator-apply':'operator-preview',results};

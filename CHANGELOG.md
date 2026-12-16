@@ -28,6 +28,11 @@ and releases use [Semantic Versioning](https://semver.org/).
   two closed #60 canary issues with temporary, repository-scoped read tokens.
   Stop before the second canary if the first repository scope is unavailable.
 
+- Add an owner-confirmed GitHub App write canary for the two designated #60
+  issues. Each token is scoped to one repository, all supported issue-field
+  values are read back, the empty initial state is restored, and tokens are
+  revoked before proceeding.
+
 - Allow #60 operators to check exhausted webhook deliveries against GitHub
   history without exposing delivery IDs or changing the recovery queue.
   The inspection reports why records were excluded from the history check.

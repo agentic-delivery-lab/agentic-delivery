@@ -1,0 +1,53 @@
+name: github-app-issue-field-canary
+
+# agentic-primitive: {"id":"owner-github-app-issue-field-canary-workflow","kind":"workflow","enforcement":"deterministic","adrs":["ADR-0018"],"domains":["agentic-delivery-control-plane"]}
+
+on:
+  workflow_dispatch:
+    inputs:
+      execute:
+        description: Run the bounded write-and-restore canary on both designated issues
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: owner-github-app-issue-field-canary
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.execute == true &&
+      github.repository_id == '1358455028' &&
+      github.actor_id == '14937399' &&
+      github.triggering_actor == github.actor &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the exact current main commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up the pinned stock runtime
+        uses: pnpm/setup@84cb39b217b10273981911c288cd62326dc7c6d2 # v2
+        with:
+          runtime: node@24
+          install: false
+
+      - name: Run the confirmed App write-and-restore canary
+        env:
+          APP_FIELD_CANARY_SOURCE_COMMIT: ${{ github.sha }}
+          APP_FIELD_CANARY_EXECUTE: ${{ inputs.execute }}
+          CODEX_DELIVERY_APP_ID: '5011055'
+          CODEX_DELIVERY_APP_INSTALLATION_ID: '163255060'
+          CODEX_DELIVERY_APP_PRIVATE_KEY: ${{ secrets.CODEX_DELIVERY_APP_PRIVATE_KEY }}
+          ISSUE_FIELD_BINDINGS_JSON: ${{ secrets.ISSUE_FIELD_BINDINGS_JSON }}
+        run: node scripts/run-app-field-canary.mjs

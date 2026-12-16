@@ -236,6 +236,36 @@ Control Plane local ADR text has not been replaced with a published
 Architecture release, exact source commit, and digest. That replacement stays
 pending an authorized Architecture release.
 
+## App-principal write canary
+
+The owner-only `github-app-issue-field-canary` workflow tests the installed
+GitHub App against only Control Plane #62 and `.github` #11. It runs only from
+the exact current `main` commit after an explicit `execute` confirmation by
+GitHub user `14937399`. The workflow uses the existing App private-key and
+field-binding secrets; it requests `issues:write` plus metadata read for one
+repository at a time, and organization issue-field and issue-type read access.
+It does not request or grant organization write permissions.
+
+Before each target, the runner verifies repository and issue identity, closed
+state, absence of an issue type, write capability, complete field catalog, and
+an empty initial field-value vector. It writes only the two already-approved
+single-select options, verifies the complete vector across all supported field
+value types, clears and restores those same options to prove the API path, then
+restores the original empty vector and independently reads it back. A mismatch
+or uncertain response stops the run and prevents issuing a token for the next
+repository. If the target changes after a test write, the runner stops further
+test steps but continues complete reads and attempts to restore the initial
+vector on that same issue; it holds if identity, field definitions or write
+access no longer permit safe restoration. Each repository-scoped installation
+token is revoked before the runner proceeds. The Actions report contains hashes
+and phase counts, not private field or option IDs or values.
+
+This is bounded App write/readback and cleanup evidence only. It does not
+change field definitions, options, pinning, issue types, participant state,
+workflow admission, or runtime authorization. A held or failed run is not
+evidence of successful restoration; inspect the designated issue read-only
+before any retry.
+
 ## Reproduction sources
 
 - [GitHub GraphQL issue fields](https://docs.github.com/en/graphql/reference/issues) documents `IssueType.pinnedFields` and issue field values.

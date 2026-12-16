@@ -73,6 +73,16 @@
             "issue_types": "read"
           }
         },
+        "issueFieldCanary": {
+          "repositoryPermissions": {
+            "issues": "write",
+            "metadata": "read"
+          },
+          "organizationPermissions": {
+            "issue_fields": "read",
+            "issue_types": "read"
+          }
+        },
         "delivery": {
           "repositoryPermissions": {
             "contents": "write",
