@@ -8,7 +8,7 @@ import { currentOperationPolicyReference, INITIAL_OPERATION_LIMITS, matchesCurre
 
 test('the proposal reference survives serialization without becoming approval', () => {
   const reference = currentOperationPolicyReference();
-  assert.equal(reference.version, '1.0.0-proposed.5');
+  assert.equal(reference.version, '1.0.0-proposed.6');
   assert.equal(Object.hasOwn(INITIAL_OPERATION_LIMITS, 'toolInvocations'), false);
   assert.equal(Object.hasOwn(INITIAL_OPERATION_LIMITS, 'transportAttempts'), false);
   assert.equal(INITIAL_OPERATION_LIMITS.controllerAttempts, 8);
@@ -38,8 +38,10 @@ for (const [name, changedFile, before, after] of [
       'scripts/codex-delivery.mjs', 'scripts/lib/codex-client.mjs', 'scripts/lib/codex-loop.mjs',
       'scripts/lib/operation-active-time.mjs', 'scripts/lib/operation-budget-policy.mjs',
       'scripts/lib/operation-budget-store.mjs', 'api/github/migrations/0009-operation-resource-budgets.sql',
+      'scripts/lib/operation-protected-action.mjs',
       'api/github/migrations/0011-operation-active-time.sql',
       'api/github/migrations/0012-operation-execution-owner.sql',
+      'api/github/migrations/0013-protected-action-reservations.sql',
     ]) {
       const destination = path.join(root, file);
       await mkdir(path.dirname(destination), { recursive: true });

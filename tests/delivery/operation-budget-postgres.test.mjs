@@ -4,6 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { OperationBudgetStore } from '../../scripts/lib/operation-budget-store.mjs';
+import { runReservedProtectedAction } from '../../scripts/lib/operation-protected-action.mjs';
 import { NeonReplayStore } from '../../scripts/lib/neon-replay-store.mjs';
 
 const socket = process.env.AGENTIC_OPERATION_BUDGET_TEST_SOCKET;
@@ -41,7 +42,7 @@ const client = { query:async (statement,values) => {
     [columns[index], value === '' && (statement.startsWith('SELECT b.* FROM public.delivery_operation_budgets AS b')
       || statement.startsWith('SELECT e.receipt_replay_key,e.lease_token,e.workflow_run_id,e.workflow_run_attempt'))
       && nullableBudgetFields.has(columns[index]) ? null
-      : /^(model_turns|validation_attempts|controller_attempts|active_time_spent_ms|active_time_remaining_ms)$/.test(columns[index]) ? Number(value) : value])));
+      : /^(model_turns|validation_attempts|controller_attempts|active_time_spent_ms|active_time_remaining_ms|receipt_remaining_ms)$/.test(columns[index]) ? Number(value) : value])));
 } };
 const key = (value) => createHash('sha256').update(value).digest('hex');
 
@@ -52,6 +53,52 @@ async function migrateBudgetFixture() {
   await databaseQuery(await readFile(new URL('0011-operation-active-time.sql',migrations),'utf8'));
   await databaseQuery(await readFile(new URL('0012-operation-execution-owner.sql',migrations),'utf8'));
 }
+
+test('real PostgreSQL protected actions require the live owner and cannot be replayed', {skip:!enabled}, async () => {
+  await migrateBudgetFixture();
+  const scope = { operationId:randomUUID(), repositoryId:'101', issue:7291, controllerCommit:'a'.repeat(40),
+    policySha256:'b'.repeat(64), contextSha256:'c'.repeat(64), runtimeSha256:'d'.repeat(64) };
+  const fence = { replayKey:'protected-fixture:'+randomUUID(), leaseToken:'729:1', workflowRunId:'729', workflowRunAttempt:1 };
+  const store = new OperationBudgetStore({client});
+  await databaseQuery(`INSERT INTO public.webhook_controller_receipts
+    (replay_key,status,lease_token,lease_expires_at,expires_at,origin_repository,origin_repository_id,
+     source_issue_number,controller_commit,workflow_run_id,workflow_run_attempt)
+    VALUES ($1,'running',$2,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '1 day',
+      'fixture/protected',$3::bigint,$4::integer,$5,$6,$7::integer)`,
+  [fence.replayKey,fence.leaseToken,scope.repositoryId,scope.issue,scope.controllerCommit,fence.workflowRunId,1]);
+  try {
+    await store.initialize(scope,{model:0,validation:0,controller:0,activeTimeMs:0},fence);
+    assert.equal((await store.claimExecutionOwnership(scope,fence)).allowed,true);
+    assert.equal((await store.reserveProtectedAction(scope,'protected-github-write',key('before'),key('payload'),fence)).allowed,false);
+    assert.equal((await store.startActiveTime(scope,key('segment'),fence)).allowed,true);
+    assert.equal((await store.reserveProtectedAction({...scope,repositoryId:'102'},'protected-github-write',key('wrong'),key('payload'),fence)).allowed,false);
+    assert.equal((await store.reserveProtectedAction(scope,'protected-github-write',key('wrong-fence'),key('payload'),
+      {...fence,leaseToken:'729:2',workflowRunAttempt:2})).allowed,false);
+    let executions = 0;
+    const request = { store,scope,fence,actionId:'publish:comment:7291',kind:'protected-github-write',target:'POST /issues/7291/comments',payload:Buffer.from('{}') };
+    const execute = async ({ signal }) => { assert.equal(signal.aborted,false); executions++; };
+    // Each query uses a separate psql connection. Only one contender may run.
+    const contenders = await Promise.allSettled([
+      runReservedProtectedAction(request,execute),
+      runReservedProtectedAction(request,execute),
+    ]);
+    assert.equal(contenders.filter((result) => result.status === 'fulfilled').length,1);
+    assert.equal(contenders.filter((result) => result.status === 'rejected').length,1);
+    await assert.rejects(runReservedProtectedAction(request,execute),/reconciliation/);
+    await assert.rejects(runReservedProtectedAction({...request,payload:Buffer.from('changed')},execute),/reconciliation/);
+    assert.equal(executions,1);
+    const budget = await store.initialize(scope,{model:0,validation:0,controller:0,activeTimeMs:0},fence);
+    assert.equal(budget.model_turns,0); assert.equal(budget.validation_attempts,0); assert.equal(budget.controller_attempts,1);
+    await store.settleActiveTime(scope,fence,{shutdownConfirmed:true});
+    assert.equal((await store.reserveProtectedAction(scope,'protected-git-push',key('after'),key('payload'),fence)).allowed,false);
+    await store.releaseExecutionOwnership(scope,fence,{shutdownConfirmed:true,tokenRevocationConfirmed:true});
+  } finally {
+    await databaseQuery('DELETE FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid',[scope.operationId]);
+    await databaseQuery('DELETE FROM public.delivery_operation_reservations WHERE operation_id=$1::uuid',[scope.operationId]);
+    await databaseQuery('DELETE FROM public.delivery_operation_budgets WHERE operation_id=$1::uuid',[scope.operationId]);
+    await databaseQuery('DELETE FROM public.webhook_controller_receipts WHERE replay_key=$1',[fence.replayKey]);
+  }
+});
 
 test('real PostgreSQL execution-owner check rejects either partial active-segment pair', {skip:!enabled}, async () => {
   await migrateBudgetFixture();

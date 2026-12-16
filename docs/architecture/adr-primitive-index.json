@@ -140,6 +140,7 @@
         "operation-active-time-allowance",
         "operation-attempt-receipts",
         "operation-budget-policy-identity",
+        "operation-protected-action-runner",
         "operation-resource-budget-store",
         "pull-request-check-readiness",
         "pull-request-dispatch-context-resolver",
@@ -331,6 +332,7 @@
         "operation-active-time-allowance",
         "operation-attempt-receipts",
         "operation-budget-policy-identity",
+        "operation-protected-action-runner",
         "operation-resource-budget-store",
         "operator-issue-field-canary",
         "organization-metadata-runbook",
@@ -514,6 +516,7 @@
         "operation-active-time-allowance",
         "operation-attempt-receipts",
         "operation-budget-policy-identity",
+        "operation-protected-action-runner",
         "operation-resource-budget-store",
         "operator-issue-field-canary",
         "orchestration-policy-catalog",
@@ -598,6 +601,7 @@
         "operation-active-time-allowance",
         "operation-attempt-receipts",
         "operation-budget-policy-identity",
+        "operation-protected-action-runner",
         "operation-resource-budget-store",
         "operator-issue-field-canary",
         "orchestration-policy-catalog",
@@ -1315,6 +1319,21 @@
       "id": "operation-budget-policy-identity",
       "path": "scripts/lib/operation-budget-policy.mjs",
       "location": "scripts/lib/operation-budget-policy.mjs",
+      "kind": "validator",
+      "enforcement": "deterministic",
+      "adrs": [
+        "ADR-0009",
+        "ADR-0018"
+      ],
+      "domains": [
+        "agentic-delivery-control-plane",
+        "agentic-delivery-governance"
+      ]
+    },
+    {
+      "id": "operation-protected-action-runner",
+      "path": "scripts/lib/operation-protected-action.mjs",
+      "location": "scripts/lib/operation-protected-action.mjs",
       "kind": "validator",
       "enforcement": "deterministic",
       "adrs": [
