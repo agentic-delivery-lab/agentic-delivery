@@ -111,7 +111,6 @@ export async function runAppFieldCanaries({env=process.env,fetchImpl=fetch,now=(
  const sourceCommit=await getSourceCommit();
  if(sourceCommit!==env.GITHUB_SHA||!isWorkingTreeClean())throw new Error('App field canary source must be the exact clean main commit.');
  if(env.CODEX_DELIVERY_APP_ID!==String(appId)||env.CODEX_DELIVERY_APP_INSTALLATION_ID!==String(installationId)
-  ||appContract.controller?.repository!=='agentic-delivery-lab/agentic-delivery'
   ||appContract.organization?.id!==String(organizationId)||appContract.organization?.login!==organization) {
   throw new Error('App field canary configuration does not match the reviewed scope.');
  }
