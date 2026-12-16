@@ -23,7 +23,9 @@ const execFileAsync = promisify(execFile);
 const siblingRoots = {
   architectureRoot: path.resolve(repositoryRoot, '../agentic-delivery-architecture'),
   primitivesRoot: path.resolve(repositoryRoot, '../agentic-delivery-primitives'),
-  distributionRoot: path.resolve(repositoryRoot, '../agentic-delivery-distribution'),
+  distributionRoot: process.env.RELEASE_GRAPH_DISTRIBUTION_ROOT
+    ? path.resolve(process.env.RELEASE_GRAPH_DISTRIBUTION_ROOT)
+    : path.resolve(repositoryRoot, '../agentic-delivery-distribution'),
   privateRoot: path.resolve(repositoryRoot, '../.github-private'),
 };
 
