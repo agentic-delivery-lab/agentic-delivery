@@ -811,3 +811,40 @@ be distinguished from first use by this guard. The source-only durable ledger
 must be admitted and integrated with operation admission to close that remaining
 W08 gap; this change does not deploy or activate it. Enforcement of the retained
 bounds and compatible state/evidence release admission remain separate requirements.
+
+## Managed local workspaces
+
+The `scripts/managed-workspace.py` command provides a Linux operator path for
+linked worktrees. It loads the accepted Customizations guard from commit
+`4ead1fea75312cf96ee0e6bf4eb70df0530ad059` and verifies its SHA-256 before
+execution. Supply the trusted Customizations checkout containing that commit,
+the primary checkout, native GitHub repository name and ID, issue-linked branch,
+and the task's unique owner ID. Keep the owner ID with the task's evidence. The ID is an operator-supplied
+coordination label, not authentication. Run the command only as an authorized
+local operator. The guard does not protect against a process that ignores the
+lease protocol.
+
+The `start` operation verifies the source issue, fresh default tip and clean
+primary before creating an owner-locked sibling worktree. `run -- <command>`
+holds the shared lease and passes its descriptor to the direct child as
+`AGENTIC_WORKSPACE_LEASE_FD`. Managed descendants must retain the descriptor
+or settle before the child exits. Uncoordinated consumers remain outside the
+lease protocol.
+
+After the pull request merges, `finish --pull-request <number>` checks the
+exact merged head, workflow activity, remote branch absence and the local guard
+under an exclusive lease. It removes only the owned clean worktree and
+integrated branch. Git's ordinary branch deletion checks remain active. Branch deletion relies
+on participating writers holding the lease and a fresh tip check. Git does not
+provide an expected-tip option for `branch -d`. A retained tracking ref must be reachable from the freshly
+observed default before it is deleted. A changed or unknown state holds cleanup.
+Host service exceptions require an explicit owner-private
+`--service-monitors` file with exact identities and reasons as defined by the
+guard. No exception is inferred. Remote branches still present are preserved
+for guarded hosting cleanup. Nonparticipating processes can race local
+filesystem checks; the exclusive lease coordinates participating sessions only.
+
+This command does not enroll the Actions runner or replace its operation
+admission hold. Runner integration, profile installation and end-to-end
+qualification remain separate acceptance work under Architecture #7 and
+Control Plane #105.
