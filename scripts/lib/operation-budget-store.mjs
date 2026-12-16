@@ -189,6 +189,31 @@ export class OperationBudgetStore {
     // A lost response stays charged. Reusing its key never authorizes execution twice.
     return rows.length === 1 ? {allowed:true,consumption:rows[0]} : {allowed:false};
   }
+  // The caller must independently authorize the action. The stable request
+  // key identifies it and actionSha256 binds its target and payload.
+  async reserveProtectedAction(scope, kind, requestKey, actionSha256, fence) {
+    const values = inputs(scope,fence);
+    if (!['protected-github-write','protected-git-push'].includes(kind) || !hex(requestKey,64) || !hex(actionSha256,64)) {
+      throw hold('Protected action identity is invalid.');
+    }
+    const rows = await this.query(`WITH candidate AS MATERIALIZED (
+      SELECT b.operation_id FROM public.delivery_operation_budgets AS b
+      JOIN public.delivery_operation_execution_owners AS e ON e.operation_id = b.operation_id
+      JOIN public.webhook_controller_receipts AS r ON r.replay_key = $8
+      WHERE ${scopeMatch} AND ${activeTimeMatch} AND ${fenceMatch} AND ${executionOwnerMatch}
+        AND e.active_time_started_at = b.active_time_started_at
+      FOR UPDATE OF b,e,r
+    ), reservation AS (
+      INSERT INTO public.delivery_operation_reservations
+        (operation_id,request_key,resource,receipt_replay_key,lease_token,workflow_run_id,workflow_run_attempt,action_sha256)
+      SELECT candidate.operation_id,$12,$13,$8,$9,$10,$11::integer,$14
+      FROM candidate JOIN public.delivery_operation_budgets AS b ON b.operation_id = candidate.operation_id
+      WHERE ${scopeMatch} AND ${activeTimeMatch}
+        AND EXISTS (SELECT 1 FROM public.webhook_controller_receipts AS r WHERE ${fenceMatch})
+      ON CONFLICT (operation_id,request_key) DO NOTHING RETURNING operation_id
+    ) SELECT operation_id FROM reservation`, [...values,requestKey,kind,actionSha256]);
+    return {allowed:rows.length === 1};
+  }
   async claimExecutionOwnership(scope, fence) {
     const values = inputs(scope,fence);
     const rows = await this.query(`WITH candidate AS MATERIALIZED (
@@ -259,6 +284,8 @@ export class OperationBudgetStore {
   async remainingActiveTime(scope, fence) {
     const values = inputs(scope,fence);
     const rows = await this.query(`SELECT b.*,
+        (SELECT FLOOR(EXTRACT(EPOCH FROM (LEAST(r.lease_expires_at,r.expires_at) - statement_timestamp())) * 1000)::bigint
+          FROM public.webhook_controller_receipts AS r WHERE ${fenceMatch}) AS receipt_remaining_ms,
         GREATEST(0, ${ACTIVE_TIME_LIMIT_MS} - b.active_time_spent_ms -
           FLOOR(EXTRACT(EPOCH FROM (statement_timestamp() - b.active_time_started_at)) * 1000))::bigint AS active_time_remaining_ms
       FROM public.delivery_operation_budgets AS b
@@ -273,8 +300,12 @@ export class OperationBudgetStore {
         AND EXISTS (SELECT 1 FROM public.webhook_controller_receipts AS r WHERE ${fenceMatch})`,values);
     if (rows.length !== 1) throw hold('Operation active-time owner, lease or consumption requires readmission.');
     const remainingMs = Number(rows[0].active_time_remaining_ms);
-    if (!Number.isSafeInteger(remainingMs) || remainingMs < 0) throw hold('Operation active-time consumption is unknown or invalid.');
-    return {remainingMs,consumption:rows[0]};
+    const receiptRemainingMs = Number(rows[0].receipt_remaining_ms);
+    if (rows[0].active_time_remaining_ms == null || rows[0].receipt_remaining_ms == null
+      || !Number.isSafeInteger(remainingMs) || remainingMs < 0 || !Number.isSafeInteger(receiptRemainingMs) || receiptRemainingMs < 0) {
+      throw hold('Operation active-time or receipt consumption is unknown or invalid.');
+    }
+    return {remainingMs,receiptRemainingMs,consumption:rows[0]};
   }
   async settleActiveTime(scope, fence, {shutdownConfirmed} = {}) {
     if (shutdownConfirmed !== true) throw hold('Owned execution shutdown is unconfirmed; preserve the active-time reservation.');

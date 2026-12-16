@@ -634,6 +634,16 @@ withdrawn universal tool budget has no SQL resource or admission gate.
 Disposable PostgreSQL tests prove SQL counter, active-time and fencing behavior,
 not Neon transport, runtime interception or activation.
 
+Migration 0013 and the protected-action runner add one-use reservations for
+GitHub writes and Git pushes. The controller assigns a stable action ID across
+retries. The request key binds that ID to the operation, and the ledger records
+the action kind and a digest of its target and exact payload. Changing the payload cannot
+reuse the ID. The runner requires the live owner and receipt fence, then passes
+the earlier of the active-time and receipt deadlines to the executor. A lost
+response or failed execution retains the reservation for reconciliation. The
+caller must authorize the action independently and honor the abort signal.
+This source does not admit a runtime or connect the runner to live writes.
+
 The current runner acquires its local account lock before App-token minting and saved-state admission. New-task comments are ignored without requesting credentials. The controller persists its local active-time and attempt reservation before token minting; credential acquisition and preflight reads use the remaining execution deadline. Preflight failures and ignored inactive-source comments share the same token cleanup scope. They cannot post failure comments before preflight authorization completes. Unknown token-issuance responses or failed revocation retain the checkpoint and local lock and require operator reconciliation before another mint. Revocation has a separate bounded cleanup timeout so exhaustion does not prevent cleanup. Runtime paths are removed only after this attempt prepared them. The durable database owner described above is not yet wired into this runner.
 
 Version-2 attempt receipts include configured limits only for a matching policy fingerprint. Held outcomes carry a controller-owned failure class, stop reason and an interactive-operator recovery instruction. Provider error text is excluded. Unknown policy limits remain null; receipt diagnostics cannot authorize readmission or replenish consumption. Existing version-1 journal files remain historical observations.
@@ -670,7 +680,7 @@ operation UUID, native repository ID, proposal-policy fingerprint, controller,
 model-turn and validation consumption, and the active-time reservation at the
 publication checkpoint. Tool consumption remains explicitly `null` as unknown
 telemetry; it must not be presented as zero or a configured tool ceiling. The
-proposal-policy version is now `1.0.0-proposed.5`. Saved operations with an
+proposal-policy version is now `1.0.0-proposed.6`. Saved operations with an
 older fingerprint require readmission without resetting spent allowance. The
 policy status remains proposed. The checkpoint does not claim final shutdown, settled total
 time, merge acceptance or milestone completion. Historical version-1 evidence

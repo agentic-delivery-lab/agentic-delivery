@@ -198,10 +198,11 @@ test('active-time read and settlement require the same live owner and confirmed 
   const store = new OperationBudgetStore({ client: { query: async (statement) => {
     calls++;
     statements.push(statement);
-    return calls === 1 ? [{ active_time_remaining_ms: '456' }] : [{ active_time_spent_ms: '900' }];
+    return calls === 1 ? [{ active_time_remaining_ms: '456', receipt_remaining_ms:'789' }] : [{ active_time_spent_ms: '900' }];
   } } });
   const remaining = await store.remainingActiveTime(scope, fence);
   assert.equal(remaining.remainingMs, 456);
+  assert.equal(remaining.receiptRemainingMs, 789);
   assert.match(statements[0], /statement_timestamp\(\) >= b\.active_time_started_at/);
   assert.match(statements[0], /active_time_receipt_replay_key = \$8/);
   assert.match(statements[0], /active_time_lease_token = \$9/);

@@ -11,6 +11,10 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add source-only, one-use reservations for protected GitHub writes and Git
+  pushes, bound to the exact action and live execution owner. Runtime admission
+  and database migration remain separate.
+
 - Route explicit managed branch starts through the pinned workspace lifecycle
   command without falling back to an unmanaged checkout.
 
