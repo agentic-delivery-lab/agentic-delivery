@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { boundedFetch, followUp, inspectExhaustedDeliveries, inspectRecovery, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
+import { boundedFetch, followUp, inspectExhaustedDeliveries, inspectRecovery, inspectRecoverySummary, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
 
 const guid = '12345678-1234-4234-8234-123456789012';
 const id = '3847041198202052608';
@@ -15,7 +15,7 @@ const delivery = { delivered_at: new Date(Date.now() - 60_000).toISOString(), gu
 const validate = (value, selectedRegistry = registry) => validateCanaryDelivery(value, { guid, deliveryId: id, registry: selectedRegistry, centralRepositoryId: env.GITHUB_REPOSITORY_ID });
 
 test('recovery identity requires main, native central repository ID and correct installation', () => {
-  for (const mode of ['inspect', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one']) validateRecoveryContext(env, mode);
+  for (const mode of ['inspect', 'inspect_summary', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one']) validateRecoveryContext(env, mode);
   for (const change of [{ GITHUB_REF: 'refs/heads/feature' }, { GITHUB_REPOSITORY_ID: '2' }, { CODEX_DELIVERY_APP_INSTALLATION_ID: '2' }]) {
     assert.throws(() => validateRecoveryContext({ ...env, ...change }, 'scan'));
   }
@@ -98,6 +98,40 @@ test('independent recovery inspection uses a read-only repeatable snapshot and r
   assert.ok(calls.every((call) => call.statement.startsWith('SELECT')));
 });
 
+test('receipt summary reports only aggregate recovery state from a read-only snapshot', async () => {
+  const { sql, calls } = recordingSql();
+  let queries;
+  sql.transaction = async (selected, options) => {
+    queries = selected;
+    assert.equal(options.readOnly, true);
+    assert.equal(options.isolationLevel, 'RepeatableRead');
+    return [
+      [{ status: 'completed', count: '42' }, { status: 'retryable', count: '6' }],
+      [{ request_status: 'archived', count: '163' }],
+      [{ checkpoint_at: '2026-12-16T00:08:57.532Z', updated_at: '2026-12-16T00:08:57.532Z', scan_pending: false }],
+      [{ count: '163' }],
+      [{ archive_guard_enabled: true }],
+    ];
+  };
+  const inspected = await inspectRecoverySummary(sql);
+  assert.deepEqual(inspected, {
+    archived: '163', archive_guard_enabled: true, non_completed_receipt_count: '6',
+    queue_status_counts: [{ status: 'archived', count: '163' }],
+    receipt_status_counts: [{ status: 'completed', count: '42' }, { status: 'retryable', count: '6' }],
+    scan: { checkpoint_at: '2026-12-16T00:08:57.532Z', updated_at: '2026-12-16T00:08:57.532Z', scan_pending: false },
+    total_receipt_count: '48',
+  });
+  assert.equal(queries.length, 5);
+  assert.equal(calls.length, 5);
+  assert.ok(calls.every(call => call.statement.startsWith('SELECT')));
+  assert.doesNotMatch(calls.map(call => call.statement).join('\n'), /delivery_guid|delivery_id|replay_key|payload/i);
+  assert.doesNotMatch(JSON.stringify(inspected), /guid|delivery_id|replay_key|12345678-1234/);
+  const followUpSummary = await followUp({ env: { ...env, AGENTIC_DELIVERY_REPLAY_DATABASE_URL: 'postgres://readonly.example/receipts' },
+    mode: 'inspect_summary', sql, fetchImpl: async () => assert.fail('Aggregate receipt inspection must not call GitHub.') });
+  assert.equal(followUpSummary.mode, 'inspect_summary');
+  assert.equal(followUpSummary.non_completed_receipt_count, '6');
+});
+
 test('all secret-bearing follow-up modes are main-only, mutually exclusive and serialized with archive', async () => {
   const workflow = parse(await readFile(new URL('../../.github/workflows/self-hosted-runner-smoke.yml', import.meta.url), 'utf8'));
   const job = workflow.jobs['reconciliation-followup'];
@@ -106,7 +140,7 @@ test('all secret-bearing follow-up modes are main-only, mutually exclusive and s
   assert.equal(job.concurrency.group, workflow.jobs['reconciliation-recovery'].concurrency.group);
   assert.equal(job['timeout-minutes'], 7, 'The validated delivery-age margin covers the job timeout.');
   assert.equal(workflow.on.workflow_dispatch.inputs.reconciliation_followup.default, 'disabled');
-  for (const mode of ['inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive']) {
+  for (const mode of ['inspect_summary', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive']) {
     assert.ok(workflow.on.workflow_dispatch.inputs.reconciliation_followup.options.includes(mode));
   }
   assert.equal(workflow.on.workflow_dispatch.inputs.recovery_archive_sha256.default, '');

@@ -33,6 +33,10 @@ and releases use [Semantic Versioning](https://semver.org/).
   values are read back, the empty initial state is restored, and tokens are
   revoked before proceeding.
 
+- Add a read-only #60 receipt summary for public status checks. It reports
+  counts by receipt and queue status, the scan checkpoint, and archive guard
+  state without exposing delivery identifiers or payloads.
+
 - Allow #60 operators to check exhausted webhook deliveries against GitHub
   history without exposing delivery IDs or changing the recovery queue.
   The inspection reports why records were excluded from the history check.

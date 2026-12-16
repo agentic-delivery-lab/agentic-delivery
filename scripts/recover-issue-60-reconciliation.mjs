@@ -11,7 +11,7 @@ import { NeonReplayStore } from './lib/neon-replay-store.mjs';
 import { MANIFEST_SHA256, verifyAbsentHistory } from './archive-issue-60-deliveries.mjs';
 
 export function validateRecoveryContext(env, mode) {
-  if (!['inspect', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one'].includes(mode)
+  if (!['inspect', 'inspect_summary', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one'].includes(mode)
     || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_REPOSITORY_ID !== '1358455028'
     || env.CODEX_DELIVERY_APP_INSTALLATION_ID !== '163255060') throw new Error('Invalid recovery context.');
 }
@@ -67,6 +67,33 @@ export async function inspectRecovery(sql) {
       AND tgname = 'webhook_redelivery_archive_guard' AND tgenabled = 'O') AS archive_guard_enabled`,
   ], { readOnly: true, isolationLevel: 'RepeatableRead', fetchOptions: { signal: AbortSignal.timeout(30000) } });
   return { archived: rows[0][0]?.count, queue: rows[1], scan: rows[2], pending_receipts: rows[3], archive_guard_enabled: rows[4][0]?.archive_guard_enabled };
+}
+
+export async function inspectRecoverySummary(sql) {
+  const rows = await sql.transaction([
+    sql`SELECT status, count(*)::text AS count FROM public.webhook_controller_receipts GROUP BY status ORDER BY status`,
+    sql`SELECT request_status, count(*)::text AS count FROM public.webhook_redelivery_requests GROUP BY request_status ORDER BY request_status`,
+    sql`SELECT checkpoint_at, updated_at, scan_cursor IS NOT NULL AS scan_pending FROM public.webhook_reconciler_state WHERE state_key = 'github-app-deliveries'`,
+    sql`SELECT count(*)::text AS count FROM public.webhook_redelivery_archive
+      WHERE operator_evidence->>'manifest_sha256' = ${MANIFEST_SHA256}`,
+    sql`SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.webhook_redelivery_requests'::regclass
+      AND tgname = 'webhook_redelivery_archive_guard' AND tgenabled = 'O') AS archive_guard_enabled`,
+  ], { readOnly: true, isolationLevel: 'RepeatableRead', fetchOptions: { signal: AbortSignal.timeout(30000) } });
+  const receiptStatusCounts = rows[0].map(row => ({ status: row.status, count: String(row.count) }));
+  const totalReceipts = receiptStatusCounts.reduce((sum, row) => sum + BigInt(row.count), 0n);
+  const nonCompletedReceipts = receiptStatusCounts
+    .filter(row => row.status !== 'completed')
+    .reduce((sum, row) => sum + BigInt(row.count), 0n);
+  const scan = rows[2][0];
+  return {
+    archived: rows[3][0]?.count ?? '0',
+    archive_guard_enabled: rows[4][0]?.archive_guard_enabled === true,
+    non_completed_receipt_count: nonCompletedReceipts.toString(),
+    queue_status_counts: rows[1].map(row => ({ status: row.request_status, count: String(row.count) })),
+    receipt_status_counts: receiptStatusCounts,
+    scan: scan ? { checkpoint_at: scan.checkpoint_at, updated_at: scan.updated_at, scan_pending: scan.scan_pending === true } : null,
+    total_receipt_count: totalReceipts.toString(),
+  };
 }
 
 const EXHAUSTED_INSPECTION_LIMIT = 10;
@@ -298,6 +325,7 @@ export async function followUp({ env = process.env, mode, guid, archiveDigest, s
   databaseUrl.hostname = databaseUrl.hostname.replace('-pooler.', '.');
   const client = sql ?? neon(databaseUrl.toString());
   if (mode === 'inspect') return { mode, ...await inspectRecovery(client) };
+  if (mode === 'inspect_summary') return { mode, ...await inspectRecoverySummary(client) };
   if (mode === 'inspect_exhausted') return { mode, ...await inspectExhaustedDeliveries(client, env, fetchImpl) };
   if (mode === 'inspect_mismatched_attempts') return { mode, ...await inspectMismatchedAttempts(client, env, fetchImpl) };
   if (mode === 'preview_mismatched_archive' || mode === 'apply_mismatched_archive') {

@@ -225,7 +225,14 @@ Keep the five-minute signed-envelope window and participant modes unchanged.
 The same reviewed-main operator workflow provides `reconciliation_followup`:
 
 - `inspect` reads archive count, guard enforcement, queue states, scan state and
-  pending receipt identities in a read-only repeatable-read transaction.
+  pending receipt identities in a read-only repeatable-read transaction. Its
+  output includes delivery identifiers, so do not use it when the Actions log
+  is an inappropriate place to expose them.
+- `inspect_summary` reads the same recovery state in one read-only
+  repeatable-read transaction and prints only receipt and queue counts by
+  status, the scan checkpoint time and pending flag, archive count, and guard
+  state. It omits delivery GUIDs, GitHub delivery IDs, replay keys and payloads.
+  Use this mode for public status evidence.
 - `inspect_exhausted` reads up to ten exhausted records. It checks matching
   observations and controller receipt links, verifies the App installation,
   then scans the complete GitHub
