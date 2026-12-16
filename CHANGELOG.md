@@ -11,6 +11,9 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add a read-only managed workspace check for synchronized local and remote
+  branches, worktrees, stashes and ignored files.
+
 - Add a managed Linux workspace command that uses the pinned workspace guard
   for linked worktree start, inherited use leases and exact-tip cleanup.
   Unknown owners, active consumers, unmerged work and retained remote refs
