@@ -18,7 +18,8 @@ const appId=5011055;
 const installationId=163255060;
 const appSlug=actorCatalog.bot_login.replace(/\[bot\]$/,'');
 const permissionProfile=GITHUB_APP_TOKEN_PERMISSION_PROFILES.issueFieldCanary;
-const allowanceMs=180_000;
+const allowanceMs=270_000;
+const compensationReserveMs=90_000;
 
 function hold(code) { return Object.assign(new Error(code),{code}); }
 
@@ -108,6 +109,7 @@ export async function runAppFieldCanaries({env=process.env,fetchImpl=fetch,now=(
  isWorkingTreeClean=()=>execFileSync('git',['-C',root,'status','--porcelain','--untracked-files=all'],{encoding:'utf8',timeout:5_000}).trim()===''}={}) {
  validateOwnerEnvironment(env); // Before reading the App key or making any request.
  const started=monotonic();
+ let compensationMode=false;
  const sourceCommit=await getSourceCommit();
  if(sourceCommit!==env.GITHUB_SHA||!isWorkingTreeClean())throw new Error('App field canary source must be the exact clean main commit.');
  if(env.CODEX_DELIVERY_APP_ID!==String(appId)||env.CODEX_DELIVERY_APP_INSTALLATION_ID!==String(installationId)
@@ -117,7 +119,8 @@ export async function runAppFieldCanaries({env=process.env,fetchImpl=fetch,now=(
  const privateKey=env.CODEX_DELIVERY_APP_PRIVATE_KEY;
  if(typeof privateKey!=='string'||!privateKey)throw new Error('App field canary credentials are unavailable.');
  const bindings=parseBindings(env.ISSUE_FIELD_BINDINGS_JSON);
- const remaining=()=>Math.max(0,Math.floor(Math.min(15_000,allowanceMs-(monotonic()-started))));
+ const remaining=()=>Math.max(0,Math.floor(Math.min(15_000,
+  (compensationMode?allowanceMs:allowanceMs-compensationReserveMs)-(monotonic()-started))));
  const guardedFetch=async(url,options)=>boundedResponse(await fetchImpl(url,{...options,redirect:'error'}));
  const providerFor=repository=>new GithubAppTokenProvider({repository,appId,privateKey,installationId,fetchImpl:guardedFetch,now,requestTimeoutMs:remaining});
  const report={
@@ -186,7 +189,8 @@ export async function runAppFieldCanaries({env=process.env,fetchImpl=fetch,now=(
    if(preflight.targetEligible!==true||preflight.valueCanWrite!==true)throw hold('canary-target-write-gate-mismatch');
    if(preflight.fieldValues.length!==0)throw hold('canary-baseline-not-empty');
    const result=await runIssueFieldCanary({target,read,write,saveEvidence,actorId:env.GITHUB_ACTOR_ID,bindings,apply:true,
-    verifyExistingOptions:true,isTargetEligible:value=>value?.targetEligible===true,valueCanWrite:value=>value?.valueCanWrite===true});
+    verifyExistingOptions:true,isTargetEligible:value=>value?.targetEligible===true,valueCanWrite:value=>value?.valueCanWrite===true,
+    onCompensationStart:()=>{compensationMode=true;}});
    const prepared=phases.find(phase=>phase.phase==='prepared');
    const restored=phases.findLast(phase=>phase.phase==='restored');
    if(!prepared||prepared.originalFieldCount!==0||!restored||restored.restoredHashSha256!==prepared.originalHashSha256
@@ -206,6 +210,7 @@ export async function runAppFieldCanaries({env=process.env,fetchImpl=fetch,now=(
    if(!revoked) {
     report.installationTokenCleanupConfirmed=false;row.status='unverified';row.reason??='installation-token-cleanup-unconfirmed';fatal=true;
    }
+   compensationMode=false;
    row.phases=phases;
   }
   if(fatal)break; // Never mint for the next canary after uncertainty or a failed write.

@@ -2,17 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {parseCanaryArguments} from '../../scripts/run-issue-field-canary.mjs';
-import {runIssueFieldCanary, FIELD_CANARY_TARGETS, compileCanaryFields, mapCanaryIssueFieldValues} from '../../scripts/lib/issue-field-canary.mjs';
+import {runIssueFieldCanary, FIELD_CANARY_TARGETS, ISSUE_FIELD_CANARY_QUERY, compileCanaryFields, mapCanaryIssueFieldValues} from '../../scripts/lib/issue-field-canary.mjs';
 const target=FIELD_CANARY_TARGETS[0];
 const bindings={fields:{lifecycle_stage:{id:'fixture-stage',options:{intake:'fixture-intake'}},readiness:{id:'fixture-readiness',options:{'not-ready':'fixture-not-ready'}}}};
 const writes=compileCanaryFields(bindings);
 
+test('GraphQL issue-field query aliases differently typed value fields',()=>{
+ assert.match(ISSUE_FIELD_CANARY_QUERY,/\.\.\. on IssueFieldTextValue \{ textValue: value/);
+ assert.match(ISSUE_FIELD_CANARY_QUERY,/\.\.\. on IssueFieldNumberValue \{ numberValue: value/);
+ assert.match(ISSUE_FIELD_CANARY_QUERY,/\.\.\. on IssueFieldDateValue \{ dateValue: value/);
+});
+
 test('complete readback maps every supported GitHub issue-field value type canonically',()=>{
  const values=mapCanaryIssueFieldValues({pageInfo:{hasNextPage:false},nodes:[
   {__typename:'IssueFieldSingleSelectValue',field:{id:'select'},optionId:'option'},
-  {__typename:'IssueFieldTextValue',field:{id:'text'},value:''},
-  {__typename:'IssueFieldNumberValue',field:{id:'number'},value:-1.5},
-  {__typename:'IssueFieldDateValue',field:{id:'date'},value:'2026-12-01'},
+  {__typename:'IssueFieldTextValue',field:{id:'text'},textValue:''},
+  {__typename:'IssueFieldNumberValue',field:{id:'number'},numberValue:-1.5},
+  {__typename:'IssueFieldDateValue',field:{id:'date'},dateValue:'2026-12-01'},
   {__typename:'IssueFieldMultiSelectValue',field:{id:'multi'},options:[{id:'option-b'},{id:'option-a'}]},
  ]});
  assert.deepEqual(values,[
@@ -29,7 +35,7 @@ test('complete readback fails closed on truncated, incomplete or unknown field v
   {pageInfo:{hasNextPage:true},nodes:[]},
   {pageInfo:{hasNextPage:false},nodes:null},
   {pageInfo:{hasNextPage:false},nodes:[{__typename:'IssueFieldFutureValue',field:{id:'future'}}]},
-  {pageInfo:{hasNextPage:false},nodes:[{__typename:'IssueFieldNumberValue',field:{id:'number'},value:Infinity}]},
+  {pageInfo:{hasNextPage:false},nodes:[{__typename:'IssueFieldNumberValue',field:{id:'number'},numberValue:Infinity}]},
   {pageInfo:{hasNextPage:false},nodes:[{__typename:'IssueFieldMultiSelectValue',field:{id:'multi'},options:[{id:'same'},{id:'same'}]}]},
  ]) assert.throws(()=>mapCanaryIssueFieldValues(connection));
 });

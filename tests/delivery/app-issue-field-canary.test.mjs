@@ -43,7 +43,7 @@ function installation() {
 
 function jsonResponse(data,status=200) { return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}}); }
 
-function harness({initialValues={},failFirstMutation=false,issueOverride=()=>({}),afterMutation=()=>{}}={}) {
+function harness({initialValues={},failFirstMutation=false,issueOverride=()=>({}),afterMutation=()=>{},onRequest=()=>{},monotonic=()=>0}={}) {
  const values=new Map(FIELD_CANARY_TARGETS.map(target=>[target.repositoryId,structuredClone(initialValues[target.repositoryId]??[])]));
  const tokens=new Map();const minted=[];const revoked=[];const mutationRequests=[];const requestOrder=[];
  let injectedMutationFailure=false;
@@ -52,6 +52,7 @@ function harness({initialValues={},failFirstMutation=false,issueOverride=()=>({}
   const body=options.body?JSON.parse(options.body):null;
   const bearer=options.headers?.Authorization?.replace(/^Bearer\s+/,'');
   requestOrder.push({route,method:options.method,bearer});
+  const respond=response=>{if(route==='/graphql')onRequest({route,method:options.method,body});return response;};
   if(options.method==='GET'&&route==='/app/installations/163255060')return jsonResponse(installation());
   if(options.method==='GET'&&/^\/repos\/agentic-delivery-lab\/[^/]+\/installation$/.test(route))return jsonResponse(installation());
   if(options.method==='POST'&&route==='/app/installations/163255060/access_tokens') {
@@ -75,8 +76,8 @@ function harness({initialValues={},failFirstMutation=false,issueOverride=()=>({}
      issueFieldValues:{pageInfo:{hasNextPage:false},nodes:values.get(target.repositoryId).map(value=>({
       __typename:'IssueFieldSingleSelectValue',field:{id:value.fieldId},optionId:value.optionId,
      }))},...issueOverride(target)};
-    return jsonResponse({data:{repository:{databaseId:Number(target.repositoryId),nameWithOwner:target.repository,issue},
-     organization:{databaseId:327861320,issueFields:{pageInfo:{hasNextPage:false},nodes:fieldDefinitions}}}});
+    return respond(jsonResponse({data:{repository:{databaseId:Number(target.repositoryId),nameWithOwner:target.repository,issue},
+     organization:{databaseId:327861320,issueFields:{pageInfo:{hasNextPage:false},nodes:fieldDefinitions}}}}));
    }
    assert.match(body.query,/mutation SetIssueFields/);
    const inputs=body.variables.input.issueFields;
@@ -92,13 +93,13 @@ function harness({initialValues={},failFirstMutation=false,issueOverride=()=>({}
     }
    }
    afterMutation(target,current);
-   if(failFirstMutation&&!injectedMutationFailure) { injectedMutationFailure=true;return jsonResponse({message:'temporary failure'},503); }
-   return jsonResponse({data:{setIssueFieldValue:{issue:{id:target.issueId,issueFieldValues:{nodes:[]}}}}});
+   if(failFirstMutation&&!injectedMutationFailure) { injectedMutationFailure=true;return respond(jsonResponse({message:'temporary failure'},503)); }
+   return respond(jsonResponse({data:{setIssueFieldValue:{issue:{id:target.issueId,issueFieldValues:{nodes:[]}}}}}));
   }
   if(options.method==='DELETE'&&route==='/installation/token') { revoked.push(bearer);return new Response(null,{status:204}); }
   throw new Error(`Unexpected request ${options.method} ${route}`);
  };
- const run=options=>runAppFieldCanaries({env:environment(options?.env),fetchImpl,now:()=>observedAt,monotonic:()=>0,
+ const run=options=>runAppFieldCanaries({env:environment(options?.env),fetchImpl,now:()=>observedAt,monotonic,
   getSourceCommit:async()=>options?.sourceCommit??sourceCommit,isWorkingTreeClean:()=>options?.clean??true});
  return {run,values,tokens,minted,revoked,mutationRequests,requestOrder};
 }
@@ -164,6 +165,28 @@ test('a lost write response is reconciled, restored and reported held without is
  assert.equal(io.mutationRequests.length,2,'one uncertain write and one verified compensation');
  assert.equal(report.results[0].restorationVerified,true);
  assert.equal(report.results[0].status,'unverified');
+});
+
+test('the work deadline preserves a separate bounded window for final restoration and readback',async()=>{
+ const first=FIELD_CANARY_TARGETS[0];let elapsed=0;let testWriteSeen=false;
+ const onRequest=({route,method,body})=>{
+  if(route!=='/graphql')return;
+  if(method==='POST'&&body?.query.includes('mutation SetIssueFields')) {
+   if(!testWriteSeen) {testWriteSeen=true;elapsed=180_000;}
+   else elapsed+=11_000;
+  } else if(testWriteSeen) elapsed+=11_000;
+ };
+ const io=harness({monotonic:()=>elapsed,onRequest});
+ const report=await io.run();
+ assert.equal(report.status,'held');
+ assert.deepEqual(io.minted,[first.repositoryId],'the exhausted work window must prevent the next repository token');
+ assert.equal(io.revoked.length,1);
+ assert.equal(io.mutationRequests.length,2,'one test write plus one final restoration write');
+ assert.deepEqual(io.values.get(first.repositoryId),[]);
+ assert.equal(elapsed,224_000,'four 11-second recovery/readback requests fit before the 270-second total deadline');
+ assert.equal(report.results[0].status,'unverified');
+ assert.equal(report.results[0].restorationVerified,true);
+ assert.equal(report.results[0].installationTokenRevoked,true);
 });
 
 test('an issue reopened after the test write is read and restored, then the run holds',async()=>{

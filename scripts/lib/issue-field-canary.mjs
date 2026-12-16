@@ -12,9 +12,9 @@ query IssueFieldCanary($owner:String!,$name:String!,$number:Int!,$organization:S
   issueFieldValues(first:100) { pageInfo { hasNextPage } nodes {
    __typename
    ... on IssueFieldSingleSelectValue { optionId field { ... on Node { id } } }
-   ... on IssueFieldTextValue { value field { ... on Node { id } } }
-   ... on IssueFieldNumberValue { value field { ... on Node { id } } }
-   ... on IssueFieldDateValue { value field { ... on Node { id } } }
+   ... on IssueFieldTextValue { textValue: value field { ... on Node { id } } }
+   ... on IssueFieldNumberValue { numberValue: value field { ... on Node { id } } }
+   ... on IssueFieldDateValue { dateValue: value field { ... on Node { id } } }
    ... on IssueFieldMultiSelectValue { options { id } field { ... on Node { id } } }
   } }
  } }
@@ -33,14 +33,14 @@ export function mapCanaryIssueFieldValues(connection) {
     if(typeof value.optionId!=='string'||!value.optionId)throw new Error('Canary single-select value is incomplete.');
     return {fieldId,optionId:value.optionId};
    case 'IssueFieldTextValue':
-    if(typeof value.value!=='string')throw new Error('Canary text value is incomplete.');
-    return {fieldId,valueType:'text',value:value.value};
+    if(typeof value.textValue!=='string')throw new Error('Canary text value is incomplete.');
+    return {fieldId,valueType:'text',value:value.textValue};
    case 'IssueFieldNumberValue':
-    if(typeof value.value!=='number'||!Number.isFinite(value.value))throw new Error('Canary number value is incomplete.');
-    return {fieldId,valueType:'number',value:value.value};
+    if(typeof value.numberValue!=='number'||!Number.isFinite(value.numberValue))throw new Error('Canary number value is incomplete.');
+    return {fieldId,valueType:'number',value:value.numberValue};
    case 'IssueFieldDateValue':
-    if(typeof value.value!=='string'||!value.value)throw new Error('Canary date value is incomplete.');
-    return {fieldId,valueType:'date',value:value.value};
+    if(typeof value.dateValue!=='string'||!value.dateValue)throw new Error('Canary date value is incomplete.');
+    return {fieldId,valueType:'date',value:value.dateValue};
    case 'IssueFieldMultiSelectValue': {
     if(!Array.isArray(value.options))throw new Error('Canary multi-select value is incomplete.');
     const optionIds=value.options.map(option=>option?.id);
@@ -92,13 +92,13 @@ function restorationFields(current,original,fields) {
   });
 }
 export async function runIssueFieldCanary({target,read,write,saveEvidence,actorId,bindings,apply=false,verifyExistingOptions=false,
- isTargetEligible,valueCanWrite}={}) {
+ isTargetEligible,valueCanWrite,onCompensationStart=()=>{}}={}) {
   if(typeof apply!=='boolean')throw new Error('Canary apply must be boolean.');
   if(typeof verifyExistingOptions!=='boolean')throw new Error('Canary existing-option verification must be boolean.');
   if(!FIELD_CANARY_TARGETS.some(t=>keys.every(k=>t[k]===target?.[k])))throw new Error('Unknown canary target.');
   if(apply && actorId!=='14937399')throw new Error('Canary mutation requires the delegated interactive operator.');
   if(typeof read!=='function' || typeof saveEvidence!=='function' || (apply && typeof write!=='function'))throw new Error('Missing canary adapter.');
-  if(typeof isTargetEligible!=='function'||typeof valueCanWrite!=='function')throw new Error('Canary eligibility checks are required.');
+  if(typeof isTargetEligible!=='function'||typeof valueCanWrite!=='function'||typeof onCompensationStart!=='function')throw new Error('Canary eligibility checks are required.');
   const fields=compileCanaryFields(bindings);
   const initial=await read();const original=snapshot(initial,target,fields);
   if(isTargetEligible(initial)!==true)throw new Error('Canary target must remain closed and untyped.');
@@ -156,6 +156,7 @@ export async function runIssueFieldCanary({target,read,write,saveEvidence,actorI
       existingOptionsRestored=true;
     }
   } catch {testFailed=true;}
+  onCompensationStart();
   // A rejected/lost response does not prove that the write was absent.
   // Re-read even after a failed write, and never overwrite a third-party value.
   let restored;
