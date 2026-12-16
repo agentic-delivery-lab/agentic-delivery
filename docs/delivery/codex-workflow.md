@@ -831,6 +831,13 @@ holds the shared lease and passes its descriptor to the direct child as
 or settle before the child exits. Uncoordinated consumers remain outside the
 lease protocol.
 
+The existing branch starter also exposes the managed start explicitly.
+Run `node scripts/start-issue-branch.mjs --managed <root> <repository> <repository-id> <guard-checkout> <owner> <type> <issue-number> <summary>`.
+It returns the worktree path and owner as JSON. Use the same values with the
+managed `run` and `finish` commands. A failed or unconfirmed start requires
+inspection before retrying. The ordinary branch starter remains available for
+unmanaged work and does not provide workspace leases.
+
 After the pull request merges, `finish --pull-request <number>` checks the
 exact merged head, workflow activity, remote branch absence and the local guard
 under an exclusive lease. It removes only the owned clean worktree and

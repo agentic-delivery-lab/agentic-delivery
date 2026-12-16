@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -50,6 +50,49 @@ test('creates and switches to a valid issue branch', async (t) => {
   });
   assert.equal(branchName, 'feat/issue-11-branch-naming');
   assert.equal((await git(root, ['branch', '--show-current'])).stdout.trim(), branchName);
+});
+
+test('routes an explicitly managed branch start through the workspace command', async (t) => {
+  const root = await newFixture(t);
+  const branch = 'feat/issue-11-managed-start';
+  const result = { status: 'started', path: path.join(`${await realpath(root)}.worktrees`, branch.replaceAll('/', '-')),
+    branch, owner: 'task_11', base: 'a'.repeat(40) };
+  const calls = [];
+  const actual = await startIssueBranch({ branchType: 'feat', issueNumber: '11', summary: 'managed-start',
+    repositoryRoot: root, managed: { repository: 'owner/repo', repositoryId: '123', guardCheckout: root, owner: 'task_11' },
+    execFileImpl: async (command, args, options) => { calls.push({ command, args, options }); return { stdout: JSON.stringify(result) }; },
+  });
+  assert.deepEqual(actual, result);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, 'python3');
+  assert.equal(calls[0].options.timeout, undefined);
+  assert.equal(calls[0].args[0], '-I');
+  assert.match(calls[0].args[1], /managed-workspace\.py$/);
+  assert.deepEqual(calls[0].args.slice(2), ['--root', root, '--repository', 'owner/repo', '--repository-id', '123',
+    '--guard-checkout', root, '--branch', branch, '--owner', 'task_11', 'start']);
+  assert.equal((await git(root, ['branch', '--show-current'])).stdout.trim(), 'main');
+});
+
+test('managed start rejects incomplete identity and never falls back after uncertain output', async (t) => {
+  const root = await newFixture(t);
+  const options = { branchType: 'feat', issueNumber: '11', summary: 'managed-start', repositoryRoot: root };
+  await assert.rejects(startIssueBranch({ ...options, managed: {} }), /explicit repository identity/);
+  await assert.rejects(startIssueBranch({ ...options,
+    managed: { repository: 'owner/repo', repositoryId: '123', guardCheckout: root, owner: 'task_11' },
+    execFileImpl: async () => ({ stdout: '{"status":"started"}' }),
+  }), /could not be confirmed/);
+  assert.equal((await git(root, ['branch', '--show-current'])).stdout.trim(), 'main');
+});
+
+test('managed start ignores Python startup injection', { skip: process.platform !== 'linux' }, async (t) => {
+  const root = await newFixture(t);
+  const marker = path.join(root, 'injected');
+  await writeFile(path.join(root, 'sitecustomize.py'), `open(${JSON.stringify(marker)}, 'w').close()\n`);
+  await assert.rejects(startIssueBranch({ branchType: 'feat', issueNumber: '11', summary: 'managed-start',
+    repositoryRoot: root, env: { ...process.env, PYTHONPATH: root },
+    managed: { repository: 'owner/repo', repositoryId: '123', guardCheckout: root, owner: 'task_11' },
+  }), /could not be confirmed/);
+  await assert.rejects(access(marker), { code: 'ENOENT' });
 });
 
 test('keeps main when the issue, name or working tree is invalid', async (t) => {

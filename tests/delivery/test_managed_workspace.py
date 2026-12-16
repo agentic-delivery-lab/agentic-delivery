@@ -13,6 +13,20 @@ spec.loader.exec_module(managed)
 GUARD_ROOT = os.environ.get('RELEASED_GRAPH_PRIMITIVES_ROOT', str(ROOT.parent / 'agentic-delivery-agent-customizations'))
 
 
+class HostingAdapterTests(unittest.TestCase):
+    def test_successful_json_with_cli_hint_is_accepted(self):
+        response = subprocess.CompletedProcess(['gh'], 0, b'{"number": 9}', b'hint: advisory\n')
+        with patch.object(managed.subprocess, 'run', return_value=response):
+            self.assertEqual(managed.hosting('example/repo', '/pulls/9'), {'number': 9})
+
+    def test_failed_or_invalid_hosting_response_is_rejected(self):
+        for code, stdout in [(1, b'{"number": 9}'), (0, b'not JSON')]:
+            with self.subTest(code=code), patch.object(managed.subprocess, 'run',
+                    return_value=subprocess.CompletedProcess(['gh'], code, stdout, b'diagnostic\n')):
+                with self.assertRaises((managed.Hold, ValueError)):
+                    managed.hosting('example/repo', '/pulls/9')
+
+
 @unittest.skipUnless(os.name == 'posix' and pathlib.Path('/proc').is_dir(), 'Linux workspace profile')
 class ManagedWorkspaceTests(unittest.TestCase):
     def setUp(self):

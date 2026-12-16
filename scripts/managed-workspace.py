@@ -75,7 +75,9 @@ def load_guard(checkout):
 
 
 def hosting(repository, suffix):
-    return json.loads(command(['gh', 'api', f'repos/{repository}{suffix}']))
+    # gh may print advisory hints on stderr even for a successful REST read.
+    # Keep exit status and JSON validation mandatory for this adapter only.
+    return json.loads(command(['gh', 'api', f'repos/{repository}{suffix}'], allow_stderr=True))
 
 
 class ManagedWorkspace:
