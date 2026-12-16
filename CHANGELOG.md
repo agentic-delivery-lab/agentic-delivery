@@ -11,6 +11,9 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Route explicit managed branch starts through the pinned workspace lifecycle
+  command without falling back to an unmanaged checkout.
+
 - Add a read-only managed workspace check for synchronized local and remote
   branches, worktrees, stashes and ignored files.
 
