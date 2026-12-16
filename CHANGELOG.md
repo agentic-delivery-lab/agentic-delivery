@@ -37,6 +37,9 @@ and releases use [Semantic Versioning](https://semver.org/).
   counts by receipt and queue status, the scan checkpoint, and archive guard
   state without exposing delivery identifiers or payloads.
 
+- Include redacted retry-attempt buckets in the #60 receipt summary so operators
+  can see how close retryable receipts are to the bounded attempt limit.
+
 - Allow #60 operators to check exhausted webhook deliveries against GitHub
   history without exposing delivery IDs or changing the recovery queue.
   The inspection reports why records were excluded from the history check.

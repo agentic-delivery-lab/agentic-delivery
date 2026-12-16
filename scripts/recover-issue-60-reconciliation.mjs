@@ -72,6 +72,8 @@ export async function inspectRecovery(sql) {
 export async function inspectRecoverySummary(sql) {
   const rows = await sql.transaction([
     sql`SELECT status, count(*)::text AS count FROM public.webhook_controller_receipts GROUP BY status ORDER BY status`,
+    sql`SELECT attempt_count, count(*)::text AS count FROM public.webhook_controller_receipts
+      WHERE status = 'retryable' GROUP BY attempt_count ORDER BY attempt_count`,
     sql`SELECT request_status, count(*)::text AS count FROM public.webhook_redelivery_requests GROUP BY request_status ORDER BY request_status`,
     sql`SELECT checkpoint_at, updated_at, scan_cursor IS NOT NULL AS scan_pending FROM public.webhook_reconciler_state WHERE state_key = 'github-app-deliveries'`,
     sql`SELECT count(*)::text AS count FROM public.webhook_redelivery_archive
@@ -84,13 +86,23 @@ export async function inspectRecoverySummary(sql) {
   const nonCompletedReceipts = receiptStatusCounts
     .filter(row => row.status !== 'completed')
     .reduce((sum, row) => sum + BigInt(row.count), 0n);
-  const scan = rows[2][0];
+  const retryableReceiptAttemptCounts = rows[1].map(row => ({
+    attempt_count: Number(row.attempt_count), count: String(row.count),
+  }));
+  const retryableReceiptCount = BigInt(receiptStatusCounts.find(row => row.status === 'retryable')?.count ?? '0');
+  const retryableAttemptBucketCount = retryableReceiptAttemptCounts
+    .reduce((sum, row) => sum + BigInt(row.count), 0n);
+  if (retryableAttemptBucketCount !== retryableReceiptCount) {
+    throw new Error('The retryable receipt attempt summary is incomplete.');
+  }
+  const scan = rows[3][0];
   return {
-    archived: rows[3][0]?.count ?? '0',
-    archive_guard_enabled: rows[4][0]?.archive_guard_enabled === true,
+    archived: rows[4][0]?.count ?? '0',
+    archive_guard_enabled: rows[5][0]?.archive_guard_enabled === true,
     non_completed_receipt_count: nonCompletedReceipts.toString(),
-    queue_status_counts: rows[1].map(row => ({ status: row.request_status, count: String(row.count) })),
+    queue_status_counts: rows[2].map(row => ({ status: row.request_status, count: String(row.count) })),
     receipt_status_counts: receiptStatusCounts,
+    retryable_receipt_attempt_counts: retryableReceiptAttemptCounts,
     scan: scan ? { checkpoint_at: scan.checkpoint_at, updated_at: scan.updated_at, scan_pending: scan.scan_pending === true } : null,
     total_receipt_count: totalReceipts.toString(),
   };
