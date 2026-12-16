@@ -107,6 +107,7 @@ test('receipt summary reports only aggregate recovery state from a read-only sna
     assert.equal(options.isolationLevel, 'RepeatableRead');
     return [
       [{ status: 'completed', count: '42' }, { status: 'retryable', count: '6' }],
+      [{ attempt_count: 2, count: '3' }, { attempt_count: 5, count: '3' }],
       [{ request_status: 'archived', count: '163' }],
       [{ checkpoint_at: '2026-12-16T00:08:57.532Z', updated_at: '2026-12-16T00:08:57.532Z', scan_pending: false }],
       [{ count: '163' }],
@@ -118,11 +119,12 @@ test('receipt summary reports only aggregate recovery state from a read-only sna
     archived: '163', archive_guard_enabled: true, non_completed_receipt_count: '6',
     queue_status_counts: [{ status: 'archived', count: '163' }],
     receipt_status_counts: [{ status: 'completed', count: '42' }, { status: 'retryable', count: '6' }],
+    retryable_receipt_attempt_counts: [{ attempt_count: 2, count: '3' }, { attempt_count: 5, count: '3' }],
     scan: { checkpoint_at: '2026-12-16T00:08:57.532Z', updated_at: '2026-12-16T00:08:57.532Z', scan_pending: false },
     total_receipt_count: '48',
   });
-  assert.equal(queries.length, 5);
-  assert.equal(calls.length, 5);
+  assert.equal(queries.length, 6);
+  assert.equal(calls.length, 6);
   assert.ok(calls.every(call => call.statement.startsWith('SELECT')));
   assert.doesNotMatch(calls.map(call => call.statement).join('\n'), /delivery_guid|delivery_id|replay_key|payload/i);
   assert.doesNotMatch(JSON.stringify(inspected), /guid|delivery_id|replay_key|12345678-1234/);
@@ -130,6 +132,19 @@ test('receipt summary reports only aggregate recovery state from a read-only sna
     mode: 'inspect_summary', sql, fetchImpl: async () => assert.fail('Aggregate receipt inspection must not call GitHub.') });
   assert.equal(followUpSummary.mode, 'inspect_summary');
   assert.equal(followUpSummary.non_completed_receipt_count, '6');
+  assert.deepEqual(followUpSummary.retryable_receipt_attempt_counts, [
+    { attempt_count: 2, count: '3' }, { attempt_count: 5, count: '3' },
+  ]);
+});
+
+test('receipt summary holds when retryable attempt buckets do not reconcile to the status total', async () => {
+  const { sql } = recordingSql();
+  sql.transaction = async () => [
+    [{ status: 'retryable', count: '2' }],
+    [{ attempt_count: 1, count: '1' }],
+    [], [], [], [],
+  ];
+  await assert.rejects(inspectRecoverySummary(sql), /attempt summary is incomplete/);
 });
 
 test('all secret-bearing follow-up modes are main-only, mutually exclusive and serialized with archive', async () => {

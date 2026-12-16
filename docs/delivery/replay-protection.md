@@ -230,9 +230,10 @@ The same reviewed-main operator workflow provides `reconciliation_followup`:
   is an inappropriate place to expose them.
 - `inspect_summary` reads the same recovery state in one read-only
   repeatable-read transaction and prints only receipt and queue counts by
-  status, the scan checkpoint time and pending flag, archive count, and guard
-  state. It omits delivery GUIDs, GitHub delivery IDs, replay keys and payloads.
-  Use this mode for public status evidence.
+  status, retryable receipt counts by attempt count, the scan checkpoint time
+  and pending flag, archive count, and guard state. It omits delivery GUIDs,
+  GitHub delivery IDs, replay keys and payloads. Use this mode for public
+  status evidence.
 - `inspect_exhausted` reads up to ten exhausted records. It checks matching
   observations and controller receipt links, verifies the App installation,
   then scans the complete GitHub
