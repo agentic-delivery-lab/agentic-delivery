@@ -100,6 +100,11 @@ class ManagedWorkspace:
     def check(self):
         """Observe local and native state without fetching or changing refs."""
         self.identity()
+        # for-each-ref omits dangling symbolic refs. Verify connectivity too,
+        # without writing lost-found objects or consulting reflogs.
+        if git(self.root, 'fsck', '--connectivity-only', '--no-reflogs', '--no-dangling',
+               '--no-progress', allow_empty=True).strip():
+            raise Hold('Local Git ref connectivity requires inspection.')
         before = self.guard.read_inventory(self.root)
         native = self.host(self.repository, '/git/ref/heads/main').get('object', {}).get('sha', '')
         if not re.fullmatch(r'[0-9a-f]{40}', native):
@@ -113,6 +118,9 @@ class ManagedWorkspace:
                 raise Hold('The remote branch inventory is incomplete.')
             heads[fields[1]] = fields[0]
         after = self.guard.read_inventory(self.root)
+        if git(self.root, 'fsck', '--connectivity-only', '--no-reflogs', '--no-dangling',
+               '--no-progress', allow_empty=True).strip():
+            raise Hold('Local Git ref connectivity requires inspection.')
         if before != after or self.host(self.repository, '/git/ref/heads/main').get('object', {}).get('sha') != native:
             raise Hold('Workspace or native default changed during inspection.')
         reasons = []

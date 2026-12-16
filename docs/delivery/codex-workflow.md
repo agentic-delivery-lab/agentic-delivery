@@ -849,7 +849,9 @@ guard checkout, omitting the task branch and owner. It observes the primary
 checkout, linked worktrees, local and tracking refs, stashes and native remote
 heads without fetching or changing them. It returns a nonzero exit status for
 an incomplete or non-clean state. Ignored files also hold the check, so a clean
-result covers the full local worktree. The result is a point-in-time
+result covers the full local worktree. A read-only Git connectivity check
+also rejects dangling symbolic refs omitted by the normal ref inventory.
+The result is a point-in-time
 observation and requires other writers to remain stopped.
 
 This command does not enroll the Actions runner or replace its operation

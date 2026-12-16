@@ -106,6 +106,13 @@ class ManagedWorkspaceTests(unittest.TestCase):
         self.assertIn('additional-local-or-tracking-refs', result['reasons'])
         self.assertTrue(self.workspace.target.is_dir())
 
+    def test_clean_check_rejects_dangling_symbolic_refs(self):
+        inspector = managed.ManagedWorkspace(self.root, 'example/repo', 42, None, None, self.guard, self.host)
+        self.git('symbolic-ref', 'refs/heads/abandoned', 'refs/heads/nonexistent')
+        with self.assertRaises(managed.Hold):
+            inspector.check()
+        self.assertEqual(self.git('symbolic-ref', 'refs/heads/abandoned'), 'refs/heads/nonexistent')
+
     def test_start_run_and_finish_exact_merged_work(self):
         self.integrate()
         self.assertEqual(self.workspace.run(['git', 'status', '--porcelain']), 0)
