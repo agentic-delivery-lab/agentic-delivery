@@ -5,10 +5,12 @@ import path from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { INITIAL_OPERATION_LIMITS, matchesCurrentOperationPolicy } from './operation-budget-policy.mjs';
+import { strategyContextReference } from './strategy-context.mjs';
 
 const schema = JSON.parse(await readFile(new URL('../../docs/architecture/operation-attempt-receipt.schema.json', import.meta.url), 'utf8'));
 const ajv = new Ajv2020({ strict: false });
 addFormats(ajv);
+ajv.addSchema(JSON.parse(await readFile(new URL('../../docs/architecture/delivery-evidence.schema.json', import.meta.url), 'utf8')));
 const validate = ajv.compile(schema);
 
 // Classifications contain controller-owned codes and instructions, never provider text.
@@ -58,9 +60,22 @@ function diagnostic({outcome, state, shutdown, failureCode}) {
 }
 
 export function createOperationReceipt({ stage, outcome, repository, repositoryId, issue, actor, runId, runAttempt,
-  authorityChecked = false, state = {}, shutdown = null, failureCode = null, nowMs = Date.now() }) {
+  authorityChecked = false, state = {}, runtimeBinding = null, shutdown = null, failureCode = null, nowMs = Date.now() }) {
+  let authorityContext = null, runtime;
+  if (runtimeBinding) {
+    authorityContext = strategyContextReference(state.strategyContext);
+    if (!state.operationId || state.operationId !== runtimeBinding.operationId
+      || authorityContext.origin.repository !== repository || String(authorityContext.origin.repositoryId) !== String(repositoryId)
+      || authorityContext.origin.issueNumber !== Number(issue) || authorityContext.sha256 !== runtimeBinding.contextSha256
+      || state.budgetPolicyReference?.sha256 !== runtimeBinding.policySha256
+      || state.validationProfileReference?.controllerCommit !== runtimeBinding.controllerCommit) {
+      throw new Error('Operation receipt provenance does not match the admitted scope.');
+    }
+    // The host supplied this digest. A receipt does not approve the runtime.
+    runtime = { sha256: runtimeBinding.runtimeSha256, controllerCommit: runtimeBinding.controllerCommit, source: 'host-supplied' };
+  }
   const receipt = structuredClone({
-    schemaVersion: 2, stage, operationId: state.operationId ?? null,
+    schemaVersion: runtime ? 3 : 2, stage, operationId: state.operationId ?? null,
     origin: { repository, repositoryId: String(repositoryId), issue: Number(issue) },
     actor: { login: actor || null, authorityChecked },
     run: { id: runId || null, attempt: runAttempt || null },
@@ -69,7 +84,7 @@ export function createOperationReceipt({ stage, outcome, repository, repositoryI
     policy: state.budgetPolicyReference ?? null, profile: state.validationProfileReference ?? null,
     consumption: { controllerAttempts: state.controllerAttemptCount ?? null, modelTurns: state.modelTurnCount ?? null,
       validationAttempts: state.validationAttemptCount ?? null, toolInvocations: null },
-    activeTime: state.activeTime ?? null, authorityContext: null, outcome, shutdown,
+    activeTime: state.activeTime ?? null, authorityContext, ...(runtime ? { runtime } : {}), outcome, shutdown,
     priorIssuedTokenCleanupPending: state.issuedTokenCleanupPending ?? false,
     recordedAt: new Date(nowMs).toISOString(),
   });

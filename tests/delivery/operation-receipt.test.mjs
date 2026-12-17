@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { currentOperationPolicyReference, INITIAL_OPERATION_LIMITS } from '../../scripts/lib/operation-budget-policy.mjs';
 import { createOperationReceipt, writeOperationReceipt } from '../../scripts/lib/operation-receipt.mjs';
+import { contextFixture } from '../helpers/strategy-context.mjs';
 
 const input = () => ({
   stage: 'admission', outcome: 'admitted', repository: 'fixture/repo', repositoryId: '101', issue: '7', actor: 'maintainer',
@@ -15,6 +16,24 @@ const input = () => ({
     controllerAttemptCount: 1, modelTurnCount: 2, validationAttemptCount: 1,
     activeTime: { version: 1, limitMs: 1800000, spentMs: 25, reservation: null },
   },
+});
+
+test('durable receipts bind selected context and the exact host-supplied runtime without approving it', () => {
+  const value = input();
+  const context = contextFixture({repository:'fixture/repo', repositoryId:101, issueNumber:7, issueNodeId:'I_7'});
+  value.state.strategyContext = context;
+  value.state.budgetPolicyReference = currentOperationPolicyReference();
+  const runtimeBinding = {operationId:value.state.operationId, contextSha256:context.sha256, policySha256:value.state.budgetPolicyReference.sha256,
+    controllerCommit:value.state.validationProfileReference.controllerCommit, runtimeSha256:'d'.repeat(64)};
+  const receipt = createOperationReceipt({...value, runtimeBinding});
+  assert.equal(receipt.schemaVersion, 3);
+  assert.equal(receipt.authorityContext.sha256, context.sha256);
+  assert.deepEqual(receipt.runtime, {sha256:'d'.repeat(64),controllerCommit:'c'.repeat(40),source:'host-supplied'});
+  for (const change of [{operationId:'other'}, {contextSha256:'e'.repeat(64)}, {policySha256:'e'.repeat(64)}, {controllerCommit:'e'.repeat(40)}]) {
+    assert.throws(() => createOperationReceipt({...value, runtimeBinding:{...runtimeBinding,...change}}), /provenance/);
+  }
+  assert.throws(() => createOperationReceipt({...value, issue:'8', runtimeBinding}), /provenance/);
+  assert.throws(() => createOperationReceipt({...value, runtimeBinding:{...runtimeBinding,runtimeSha256:'invalid'}}), /receipt/i);
 });
 
 test('versioned admission snapshots preserve provenance and represent unknown tool consumption', () => {

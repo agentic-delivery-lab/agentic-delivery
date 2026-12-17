@@ -12,6 +12,7 @@ import { validatePullRequestBody } from '../../scripts/validate-pull-request-bod
 import { ACTIVE_TIME_LIMIT_MS, createActiveTimeAllowance, reserveActiveTime } from '../../scripts/lib/operation-active-time.mjs';
 import { currentOperationPolicyReference } from '../../scripts/lib/operation-budget-policy.mjs';
 import { contextFixture } from '../helpers/strategy-context.mjs';
+import { fixtureRuntimeAdmission } from '../helpers/operation-runtime.mjs';
 
 const exec = promisify(execFile);
 const plan = {status:'ready', kind:'requirements', summary:'Add the requested file.', plan:'Add result.txt and verify it.', tasks:['Add result.txt.'], questions:[], changeType:'feat', title:'feat: ✨ add requested file'};
@@ -1914,7 +1915,8 @@ test('isolated controller reserves durable work and protected writes before exec
     async settleActiveTime() { events.push('settle'); return { ...row, active_time_spent_ms: 100 }; },
     async releaseExecutionOwnership() { events.push('release'); return { released: true }; },
   };
-  f.dependencies.operationRuntime = { store, scope, fence, profileReference: await f.validationProfileReference(), mode: 'new',
+  const profileReference = await f.validationProfileReference();
+  f.dependencies.operationRuntime = { ...await fixtureRuntimeAdmission(scope, profileReference), store, scope, fence, profileReference, mode: 'new',
     async confirmShutdown() {
       events.push('host-proof');
       return { scope, fence, shutdownConfirmed: true, tokenRevocationConfirmed: true };
@@ -1931,6 +1933,15 @@ test('isolated controller reserves durable work and protected writes before exec
   assert.equal(state.operationId, scope.operationId);
   assert.equal(state.activeTime.spentMs, 100);
   assert.equal(state.modelTurnCount, row.model_turns);
+  const receipts = await operationReceipts(f);
+  assert.deepEqual(receipts.map(receipt => receipt.stage).sort(), ['admission', 'terminal']);
+  for (const receipt of receipts) {
+    assert.equal(receipt.schemaVersion, 3);
+    assert.equal(receipt.authorityContext.sha256, scope.contextSha256);
+    assert.equal(receipt.runtime.sha256, scope.runtimeSha256);
+    assert.equal(receipt.runtime.controllerCommit, controllerCommit);
+    assert.equal(receipt.runtime.source, 'host-supplied');
+  }
 });
 
 test('lost local root recovers durable identity without inventing a checkpoint or starting work', async (t) => {
@@ -1951,8 +1962,14 @@ test('lost local root recovers durable identity without inventing a checkpoint o
     } };
   const receipts = [];
   f.dependencies.writeOperationReceipt = async (_root, receipt) => { receipts.push(receipt); };
-  f.dependencies.operationRuntime = { store, scope, fence, profileReference: await f.validationProfileReference(), mode: 'recover',
+  const profileReference = await f.validationProfileReference();
+  f.dependencies.operationRuntime = { ...await fixtureRuntimeAdmission(scope, profileReference), store, scope, fence, profileReference, mode: 'recover',
     confirmShutdown: unexpected };
+  const hostAdmission = f.dependencies.operationRuntime.verifyHostAdmission;
+  f.dependencies.operationRuntime.verifyHostAdmission = async input => {
+    assert.equal(input.scope.operationId, operationId, 'host must attest the recovered identity');
+    return hostAdmission(input);
+  };
   const result = await f.run();
   assert.equal(result.status, 'paused'); assert.equal(reads, 1);
   assert.equal(f.calls.clients, 0); assert.equal(f.calls.comments.length, 0); assert.equal(f.calls.prs.length, 0);
