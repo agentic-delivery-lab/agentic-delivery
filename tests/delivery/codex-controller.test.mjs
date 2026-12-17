@@ -1978,3 +1978,77 @@ test('lost local root recovers durable identity without inventing a checkpoint o
   assert.equal(receipts[0].activeTime, null);
   await assert.rejects(readFile(path.join(f.issueRoot, 'state.json')), { code: 'ENOENT' });
 });
+
+test('controller continuation resumes the saved session with a renewed fence and remaining allowance', async (t) => {
+  const f = await fixture(t);
+  const controllerCommit = (await exec('git', ['-C', path.resolve(import.meta.dirname, '../..'), 'rev-parse', 'HEAD'])).stdout.trim();
+  const context = contextFixture({ repository: 'fixture/repo', repositoryId: 101, issueNumber: 7, issueNodeId: 'I_7' });
+  const scope = { operationId: randomUUID(), repositoryId: '101', issue: 7, controllerCommit,
+    policySha256: currentOperationPolicyReference().sha256, contextSha256: context.sha256 };
+  const profileReference = await f.validationProfileReference();
+  const admission = await fixtureRuntimeAdmission(scope, profileReference);
+  const row = { model_turns: 0, validation_attempts: 0, controller_attempts: 0, active_time_spent_ms: 0 };
+  let owner = null, initialized = false;
+  const reservations = new Set(), events = [], remaining = [];
+  const identity = ({ operationId: _id, ...rest }) => rest;
+  const store = {
+    async initialize(s, consumed, fence, options) {
+      assert.equal(initialized, false); assert.equal(options.requireNew, true); assert.deepEqual(s, scope);
+      initialized = true; events.push('initialize'); return row;
+    },
+    async recoverBudgetIdentity(s, fence) {
+      assert.equal(initialized, true); assert.deepEqual(s, identity(scope));
+      assert.equal(fence.workflowRunId, '2'); events.push('recover');
+      return { scope, consumption: { model: row.model_turns, validation: row.validation_attempts,
+        controller: row.controller_attempts, activeTimeMs: row.active_time_spent_ms }, unsettled: false };
+    },
+    async claimExecutionOwnership(s, fence) {
+      assert.deepEqual(s, scope); assert.equal(owner, null); owner = fence.leaseToken; return { allowed: true };
+    },
+    async startActiveTime(s, key, fence) {
+      assert.equal(owner, fence.leaseToken); row.controller_attempts++; return { allowed: true, consumption: { ...row } };
+    },
+    async remainingActiveTime(s, fence) {
+      const remainingMs = 1800000 - row.active_time_spent_ms;
+      remaining.push({ run: fence.workflowRunId, remainingMs });
+      return { remainingMs, receiptRemainingMs: 300000 };
+    },
+    async reserve(s, kind, key, fence) {
+      assert.equal(owner, fence.leaseToken); assert.equal(reservations.has(key), false); reservations.add(key);
+      row[kind === 'model' ? 'model_turns' : 'validation_attempts']++; return { allowed: true, consumption: { ...row } };
+    },
+    async reserveProtectedAction(s, kind, key, digest, fence) {
+      assert.equal(owner, fence.leaseToken); assert.equal(reservations.has(key), false); reservations.add(key);
+      return { allowed: true };
+    },
+    async settleActiveTime(s, options, fence) { row.active_time_spent_ms += 100; return { ...row }; },
+    async releaseExecutionOwnership(s, fence) { assert.equal(owner, fence.leaseToken); owner = null; return { released: true }; },
+  };
+  const setRuntime = (mode, run) => {
+    const fence = { replayKey: `fixture:${run}`, leaseToken: `${run}:1`, workflowRunId: String(run), workflowRunAttempt: 1 };
+    f.dependencies.operationRuntime = { ...admission, store, scope, fence, profileReference, mode,
+      async confirmShutdown() { return { scope, fence, shutdownConfirmed: true, tokenRevocationConfirmed: true }; } };
+  };
+  setRuntime('new', 1);
+  f.faults.turnPause = true;
+  assert.equal((await f.run()).status, 'paused');
+  const paused = await f.state();
+  assert.equal(paused.operationId, scope.operationId); assert.equal(paused.modelTurnCount, 1);
+  assert.equal(owner, null);
+  f.faults.turnPause = false; f.env.INTAKE_ROUTE = 'resume';
+  setRuntime('resume', 2);
+  await f.resume();
+  const completed = await f.state();
+  assert.equal(completed.status, 'ready');
+  assert.equal(completed.operationId, scope.operationId);
+  assert.equal(completed.controllerAttemptCount, 2);
+  assert.ok(completed.modelTurnCount > paused.modelTurnCount);
+  assert.equal(completed.modelTurnCount, row.model_turns);
+  assert.equal(completed.validationAttemptCount, row.validation_attempts);
+  assert.ok(completed.activeTime.spentMs > paused.activeTime.spentMs);
+  assert.equal(remaining.find(entry => entry.run === '2')?.remainingMs, 1800000 - paused.activeTime.spentMs);
+  assert.deepEqual(events, ['initialize', 'recover']);
+  assert.equal(f.calls.threads.filter(call => call.method === 'start').length, 1);
+  assert.ok(f.calls.threads.some(call => call.method === 'resume' && call.sessionId === paused.sessionId));
+  assert.equal(f.calls.prs.length, 1); assert.equal(owner, null);
+});
