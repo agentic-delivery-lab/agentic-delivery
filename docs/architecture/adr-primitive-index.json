@@ -143,6 +143,7 @@
         "operation-budget-policy-identity",
         "operation-protected-action-runner",
         "operation-resource-budget-store",
+        "operation-runtime-admission",
         "pull-request-check-readiness",
         "pull-request-dispatch-context-resolver",
         "quota-diagnostics-contract"
@@ -336,6 +337,7 @@
         "operation-budget-policy-identity",
         "operation-protected-action-runner",
         "operation-resource-budget-store",
+        "operation-runtime-admission",
         "operator-issue-field-canary",
         "organization-metadata-runbook",
         "organization-webhook-ingress",
@@ -521,6 +523,7 @@
         "operation-budget-policy-identity",
         "operation-protected-action-runner",
         "operation-resource-budget-store",
+        "operation-runtime-admission",
         "operator-issue-field-canary",
         "orchestration-policy-catalog",
         "orchestration-policy-validator",
@@ -607,6 +610,7 @@
         "operation-budget-policy-identity",
         "operation-protected-action-runner",
         "operation-resource-budget-store",
+        "operation-runtime-admission",
         "operator-issue-field-canary",
         "orchestration-policy-catalog",
         "orchestration-policy-validator",
@@ -1368,6 +1372,21 @@
       "id": "operation-resource-budget-store",
       "path": "scripts/lib/operation-budget-store.mjs",
       "location": "scripts/lib/operation-budget-store.mjs",
+      "kind": "validator",
+      "enforcement": "deterministic",
+      "adrs": [
+        "ADR-0009",
+        "ADR-0018"
+      ],
+      "domains": [
+        "agentic-delivery-control-plane",
+        "agentic-delivery-governance"
+      ]
+    },
+    {
+      "id": "operation-runtime-admission",
+      "path": "scripts/lib/operation-runtime-admission.mjs",
+      "location": "scripts/lib/operation-runtime-admission.mjs",
       "kind": "validator",
       "enforcement": "deterministic",
       "adrs": [

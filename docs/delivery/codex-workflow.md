@@ -700,7 +700,7 @@ operation UUID, native repository ID, proposal-policy fingerprint, controller,
 model-turn and validation consumption, and the active-time reservation at the
 publication checkpoint. Tool consumption remains explicitly `null` as unknown
 telemetry; it must not be presented as zero or a configured tool ceiling. The
-proposal-policy version is now `1.0.0-proposed.8`. Saved operations with an
+proposal-policy version is now `1.0.0-proposed.9`. Saved operations with an
 older fingerprint require readmission without resetting spent allowance. The
 policy status remains proposed. The checkpoint does not claim final shutdown, settled total
 time, merge acceptance or milestone completion. Historical version-1 evidence
@@ -714,6 +714,16 @@ ledger. It checks the selected context and validation profile before protected
 work. New operations cannot adopt an existing ledger row. Recovery requires
 the exact previous host evidence and a renewed fence. Settlement and owner
 release require confirmed shutdown and credential revocation.
+
+Before a durable session starts, the host must attest the exact operation,
+receipt fence, actor and runtime digest. The runtime manifest binds the
+controller, policy, selected context, validation profile, executable hashes,
+Node version and platform. The host must independently verify owner approval,
+the complete immutable runtime and configuration closure, and read-only mounts.
+File hashes alone do not establish these properties. The controller checks the
+files and invokes Codex by its verified absolute path. Version-3 receipts record
+the selected context and host-supplied runtime digest without approving it.
+Earlier holds retain version-2 receipts when no context has been bound.
 
 The CLI does not construct this host admission. Actions delivery remains
 held before execution. The isolated controller fixture uses a substitute store

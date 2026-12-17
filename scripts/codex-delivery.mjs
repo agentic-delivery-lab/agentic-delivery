@@ -20,6 +20,7 @@ import { appConfiguration, githubAppTokenPermissions, GithubAppTokenProvider } f
 import { bodyDigest, unwrapRepositoryDispatchClientPayload } from './lib/agent-invocation.mjs';
 import { bindIssueMetadataConfig, githubGraphqlApi, readIssueControlPlane, setIssueFields, setIssueType, validateOrganizationIssueFields, SET_ISSUE_FIELDS_MUTATION, UPDATE_ISSUE_TYPE_MUTATION } from './lib/issue-field-api.mjs';
 import { DurableOperationSession } from './lib/operation-controller-session.mjs';
+import { verifyOperationRuntime } from './lib/operation-runtime-admission.mjs';
 import { issueMetadata, issueFieldMutation, validateFieldMutation } from './lib/issue-metadata.mjs';
 import { patternById, selectOrchestration } from './lib/orchestration-policy.mjs';
 import { createActiveTimeAllowance, remainingActiveTime, reserveActiveTime, settleActiveTime, validateActiveTimeAllowance } from './lib/operation-active-time.mjs';
@@ -511,7 +512,8 @@ export async function deliver(env = process.env, dependencies = {}) {
   const emitOperationReceipt = async (stage, outcome, snapshot, authorityChecked, shutdown = null, login = env.INVOCATION_ACTOR || env.GITHUB_ACTOR) => {
     const receipt = createOperationReceipt({ stage, outcome, state: snapshot, repository, repositoryId: originRepositoryId,
       issue, actor: login, runId: String(env.GITHUB_RUN_ID || ''), runAttempt: String(env.GITHUB_RUN_ATTEMPT || '1'),
-      authorityChecked, shutdown, failureCode: receiptFailureCode, nowMs: now() });
+      authorityChecked, shutdown, runtimeBinding: durableSession?.bound && snapshot?.strategyContext ? durableSession.scope : null,
+      failureCode: receiptFailureCode, nowMs: now() });
     await (dependencies.writeOperationReceipt ?? writeOperationReceipt)(issueRoot, receipt);
     if (stage === 'admission') admissionRecorded = true;
     else terminalRecorded = true;
@@ -539,6 +541,7 @@ export async function deliver(env = process.env, dependencies = {}) {
   let executionCleanupConfirmed = false;
   let activeTimeSettled = false;
   let durableSession;
+  let admittedCodexCommand;
   let durableFinished = false;
   const activeOwner = `${env.GITHUB_RUN_ID ?? ''}:${env.GITHUB_RUN_ATTEMPT ?? '1'}`;
   const runUrl = `https://github.com/${repository}/actions/runs/${env.GITHUB_RUN_ID}`;
@@ -756,10 +759,20 @@ export async function deliver(env = process.env, dependencies = {}) {
     for (const command of [...validationProfile.install, ...validationProfile.commands]) {
       materializeValidationCommand(command, validationInputs);
     }
+    let recovered;
     if (durableSession?.mode === 'recover') {
-      // The checkpoint identity is checked after reading it below.
       durableSession.validateController({ repositoryId: originRepositoryId, issue, controllerCommit, saved: false });
-      const recovered = await durableSession.recoverIdentity();
+      // Resolve the ledger identity read-only before asking the host to attest it.
+      recovered = await durableSession.recoverIdentity();
+    }
+    if (durableSession) {
+      admittedCodexCommand = await verifyOperationRuntime({ runtime: { ...dependencies.operationRuntime,
+        scope: durableSession.scope, fence: durableSession.fence, profileReference: durableSession.profileReference },
+        controllerCommit, profileReference: validationProfileReference(validationProfile),
+        actor, repositoryId: originRepositoryId, issue });
+      durableSession.admittedActor = actor;
+    }
+    if (durableSession?.mode === 'recover') {
       if (!stateWasSaved) {
         // The ledger recovers identity and consumption, never an unknown
         // execution phase, Codex session, outbox or publication checkpoint.
@@ -853,6 +866,9 @@ export async function deliver(env = process.env, dependencies = {}) {
       comment = { id: sourceId, body };
       actor = currentActor;
     }
+    if (durableSession && actor !== durableSession.admittedActor) {
+      throw Object.assign(new Error('The admitted actor changed before execution.'), { code: 'OPERATION_ADMISSION_HOLD' });
+    }
     const internalCoordination = deliveryRoute === 'coordinate' && actor === 'github-actions[bot]';
     const allowlistedBotInvocation = env.INVOCATION_EVENT === 'true'
       && env.INVOCATION_ACTOR_KIND === 'external-bot'
@@ -910,9 +926,9 @@ export async function deliver(env = process.env, dependencies = {}) {
         });
         strategyContextData(selected);
         strategyContextReference(selected);
-        durableSession?.bindContext(selected.sha256, validationProfileReference(validationProfile));
         if (JSON.stringify(selected.origin) !== JSON.stringify(boundOrigin)) throw contextHold();
         if (stateWasSaved) requireSameStrategyContext(state.strategyContext, selected);
+        durableSession?.bindContext(selected.sha256, validationProfileReference(validationProfile));
         state.strategyContext = selected;
         revalidateSourceIdentity = async () => {
           assertSourceIssueIdentity(boundOrigin, await api(''), await api(`/issues/${issue}`));
@@ -1263,7 +1279,8 @@ export async function deliver(env = process.env, dependencies = {}) {
       if (!(await exists(authBridge)) && await exists(serviceAuth)) await symlink(serviceAuth, authBridge);
       const codexEnvironment = { ...env, HOME: runHome, CODEX_HOME: codexHome, CODEX_AUTH_HOME: undefined };
       await requireBoundSource();
-      client = createClient({ cwd: controllerRoot, env: codexEnvironment, readableFiles:[controllerRoot], runtime:runTools, approvedMcpServers });
+      client = createClient({ ...(admittedCodexCommand ? { command: admittedCodexCommand } : {}),
+        cwd: controllerRoot, env: codexEnvironment, readableFiles:[controllerRoot], runtime:runTools, approvedMcpServers });
       const executeTool = client.exec.bind(client);
       client.exec = async (command, cwd, timeout = 600_000, profile) => {
         const remainingMs = requireActiveTime();

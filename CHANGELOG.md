@@ -11,6 +11,10 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Bind source-only durable operation admission and receipts to the selected
+  context and an independently attested immutable host runtime. Actions remain
+  held pending separate runtime qualification and approval.
+
 - Connect the delivery controller to the durable operation budget through an
   independently admitted host adapter. The Actions runtime remains held until
   separately authorized and qualified.

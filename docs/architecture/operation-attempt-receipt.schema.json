@@ -32,7 +32,7 @@
     "failureClass": {"enum":[null,"budget","policy","profile","credential-cleanup","shutdown","clarification","execution"]},
     "stopReason": {"enum":[null,"issued-token-revocation-unconfirmed","execution-or-time-settlement-unconfirmed","source-clarification-required","validation-profile-readmission","policy-readmission","unknown-consumption","active-time-limit","controller-attempt-limit","validation-attempt-limit","model-turn-limit","resource-reservation-unconfirmed","execution-held"]},
     "recoveryAction": {"anyOf":[{"type":"null"},{"type":"string","minLength":1,"maxLength":512}]},
-    "schemaVersion": {"const": 2},
+    "schemaVersion": {"enum": [2, 3]},
     "stage": {"enum": ["admission", "terminal"]},
     "operationId": {
       "anyOf": [
@@ -139,7 +139,16 @@
         }
       ]
     },
-    "authorityContext": {"type": "null"},
+    "authorityContext": {"anyOf":[{"type":"null"},{"$ref":"https://github.com/agentic-delivery-lab/agentic-delivery/blob/main/docs/architecture/delivery-evidence.schema.json#/$defs/strategyContextReference"}]},
+    "runtime": {
+      "type":"object", "additionalProperties":false,
+      "required":["sha256","controllerCommit","source"],
+      "properties":{
+        "sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "controllerCommit":{"type":"string","pattern":"^[0-9a-f]{40}$"},
+        "source":{"const":"host-supplied"}
+      }
+    },
     "outcome": {"enum": ["admitted", "held", "awaiting-human", "candidate-published", "route-completed"]},
     "shutdown": {
       "anyOf": [
@@ -160,9 +169,14 @@
     "priorIssuedTokenCleanupPending": {"type": "boolean"}
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Operation attempt receipt v2",
+  "title": "Operation attempt receipt",
   "description": "A local attempt observation, not approval of unresolved context, unknown tool consumption, software acceptance or activation.",
   "allOf": [
+    {
+      "if":{"properties":{"schemaVersion":{"const":2}}},
+      "then":{"properties":{"authorityContext":{"type":"null"}},"not":{"required":["runtime"]}},
+      "else":{"required":["runtime"],"properties":{"authorityContext":{"type":"object"}}}
+    },
     {
       "if":{"properties":{"outcome":{"enum":["held","awaiting-human"]}}},
       "then":{"properties":{"failureClass":{"type":"string"},"stopReason":{"type":"string"},"recoveryAction":{"type":"string"}}},
