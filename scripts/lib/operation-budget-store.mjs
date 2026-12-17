@@ -372,6 +372,19 @@ export class OperationBudgetStore {
       activeTimeRequestKey:row.active_time_request_key, activeTimeStartedAt:row.active_time_started_at,
     });
   }
+  // Read back a settled transfer after its response was lost. This does not
+  // transfer ownership or establish shutdown proof for an active segment.
+  async confirmSettledExecutionOwnership(scope, fence) {
+    const values = inputs(scope, fence);
+    const rows = await this.query(`SELECT e.owner_key,e.operation_id
+      FROM public.delivery_operation_budgets AS b
+      JOIN public.delivery_operation_execution_owners AS e ON e.operation_id = b.operation_id
+      WHERE ${scopeMatch} AND ${executionOwnerMatch} AND b.active_time_spent_ms IS NOT NULL
+        AND b.active_time_started_at IS NULL AND e.active_time_started_at IS NULL
+        AND e.active_time_request_key IS NULL
+        AND EXISTS (SELECT 1 FROM public.webhook_controller_receipts AS r WHERE ${fenceMatch})`, values);
+    return rows.length === 1 ? { allowed:true, ownership:rows[0] } : { allowed:false };
+  }
   async recoverExecutionOwnership(scope, fence, {previousOwner, shutdownConfirmed, tokenRevocationConfirmed} = {}) {
     // Both confirmations must refer to this exact previous owner and segment.
     // Receipt expiry does not establish either fact.

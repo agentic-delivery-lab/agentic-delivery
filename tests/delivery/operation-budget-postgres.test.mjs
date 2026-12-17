@@ -693,7 +693,20 @@ h.settle(sys.argv[4],sys.argv[5],sys.argv[6])
     const heldOwner = await store.observeExecutionOwnerForRecovery(identity, newFence);
     assert.deepEqual(heldOwner.fence, oldFence);
     assert.equal(heldOwner.activeTimeRequestKey, key('host-old-segment'));
+    const lostResponseStore = {
+      recoverBudgetIdentity: store.recoverBudgetIdentity.bind(store),
+      observeExecutionOwnerForRecovery: store.observeExecutionOwnerForRecovery.bind(store),
+      confirmSettledExecutionOwnership: store.confirmSettledExecutionOwnership.bind(store),
+      async recoverExecutionOwnership(...args) {
+        assert.equal((await store.recoverExecutionOwnership(...args)).allowed, true);
+        throw new Error('fixture lost transfer response');
+      },
+    };
+    await assert.rejects(recoverHostExecution({ ...recovery, store: lostResponseStore }), /lost transfer response/);
     assert.equal((await recoverHostExecution(recovery)).allowed, true);
+    assert.equal((await store.confirmSettledExecutionOwnership(scope, newFence)).allowed, true);
+    assert.equal((await store.confirmSettledExecutionOwnership(scope, oldFence)).allowed, false);
+    assert.equal((await store.confirmSettledExecutionOwnership({ ...scope, operationId: randomUUID() }, newFence)).allowed, false);
     const recovered = await store.recoverBudgetIdentity(identity, newFence);
     assert.equal(recovered.scope.operationId, operationId);
     assert.equal(recovered.consumption.model, 1);
@@ -701,6 +714,8 @@ h.settle(sys.argv[4],sys.argv[5],sys.argv[6])
     assert.equal(recovered.unsettled, false);
     assert.equal((await store.startActiveTime(scope, key('host-stale-segment'), oldFence)).allowed, false);
     assert.equal((await store.startActiveTime(scope, key('host-new-segment'), newFence)).allowed, true);
+    assert.equal((await store.confirmSettledExecutionOwnership(scope, newFence)).allowed, false);
+    await assert.rejects(recoverHostExecution(recovery), /evidence/);
     assert.equal((await store.reserve(scope, 'model', key('host-new-turn'), newFence)).allowed, true);
     assert.equal((await store.reserve(scope, 'model', key('host-old-turn'), newFence)).allowed, false);
     await store.settleActiveTime(scope, newFence, { shutdownConfirmed: true });

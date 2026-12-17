@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const supervisor = fileURLToPath(new URL('./host_operation_supervisor.py', import.meta.url));
 const hold = () => Object.assign(new Error('Host recovery evidence is incomplete; preserve the operation.'), {
@@ -37,15 +38,24 @@ function settleOnHost(request) {
 // This does not admit a runtime or start a process. It transfers only the
 // exact previously observed owner under a separately admitted renewed fence.
 export async function recoverHostExecution({ store, scope, fence, hostRoot, executionRoot }) {
-  if (!store || !['recoverBudgetIdentity', 'observeExecutionOwnerForRecovery', 'recoverExecutionOwnership']
+  if (!store || !['recoverBudgetIdentity', 'observeExecutionOwnerForRecovery', 'recoverExecutionOwnership', 'confirmSettledExecutionOwnership']
     .every(name => typeof store[name] === 'function')
     || ![hostRoot, executionRoot].every(value => typeof value === 'string' && path.isAbsolute(value))) throw hold();
   const admittedScope = { ...scope };
   const renewedFence = { ...fence };
   const recovered = await store.recoverBudgetIdentity(admittedScope, renewedFence);
   const previous = await store.observeExecutionOwnerForRecovery(admittedScope, renewedFence);
-  if (!recovered?.scope?.operationId || !previous?.fence
-    || previous.fence.leaseToken === renewedFence.leaseToken) throw hold();
+  if (!recovered?.scope?.operationId || !previous?.fence) throw hold();
+  if (previous.fence.leaseToken === renewedFence.leaseToken) {
+    // A prior transfer may have committed even if its response was lost.
+    // Confirm the exact live fence and settled segment in one database read.
+    // Starting the next segment remains a separate atomic operation.
+    if (!isDeepStrictEqual(previous.fence, renewedFence) || recovered.unsettled !== false
+      || previous.activeTimeRequestKey !== null || previous.activeTimeStartedAt !== null) throw hold();
+    const confirmed = await store.confirmSettledExecutionOwnership(recovered.scope, renewedFence);
+    if (confirmed?.allowed !== true) throw hold();
+    return confirmed;
+  }
   const binding = hostRecoveryScope(recovered.scope, previous.fence);
   const proof = await settleOnHost({ hostRoot, executionRoot, operation: recovered.scope.operationId,
     scope: binding, fence: previous.fence.leaseToken });
