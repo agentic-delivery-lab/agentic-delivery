@@ -613,6 +613,9 @@ test('host proof and durable ledger recover a lost execution root under a renewe
     const recovery = { store, scope: identity, fence: newFence, hostRoot, executionRoot };
     // Missing host evidence must never transfer the live account owner.
     await assert.rejects(recoverHostExecution(recovery), /evidence/);
+    const heldOwner = await store.observeExecutionOwnerForRecovery(identity, newFence);
+    assert.deepEqual(heldOwner.fence, oldFence);
+    assert.equal(heldOwner.activeTimeRequestKey, key('host-old-segment'));
     const binding = hostRecoveryScope(scope, oldFence);
     const supervisor = fileURLToPath(new URL('../../scripts/lib/host_operation_supervisor.py', import.meta.url));
     // Seed a settled host journal with a local revocation substitute. No GitHub
