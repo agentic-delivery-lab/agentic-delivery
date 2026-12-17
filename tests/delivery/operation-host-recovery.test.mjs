@@ -46,6 +46,7 @@ h.settle(sys.argv[4],sys.argv[5],sys.argv[6])
     const store = {
       async recoverBudgetIdentity() { return { scope }; },
       async observeExecutionOwnerForRecovery() { return { fence: old, activeTimeRequestKey: null, activeTimeStartedAt: null }; },
+      async confirmSettledExecutionOwnership() { return { allowed: false }; },
       async recoverExecutionOwnership(s, f, evidence) { calls.push({ s, f, evidence }); return { allowed: true }; },
     };
     const input = { store, scope: { ...scope, operationId: undefined }, fence: renewed, hostRoot, executionRoot };
@@ -60,4 +61,32 @@ h.settle(sys.argv[4],sys.argv[5],sys.argv[6])
     assert.equal(calls.length, 0);
     await assert.rejects(recoverHostExecution({ ...input, fence: old }), /evidence/);
   } finally { await rm(scratch, { recursive: true, force: true }); }
+});
+
+test('a lost transfer response requires exact settled ownership readback', async () => {
+  let confirmed = 0;
+  const store = {
+    async recoverBudgetIdentity() { return { scope, unsettled: false }; },
+    async observeExecutionOwnerForRecovery() { return { fence: renewed, activeTimeRequestKey: null, activeTimeStartedAt: null }; },
+    async recoverExecutionOwnership() { throw new Error('unexpected transfer'); },
+    async confirmSettledExecutionOwnership(s, f) {
+      assert.deepEqual(s, scope); assert.deepEqual(f, renewed); confirmed++;
+      return { allowed: true };
+    },
+  };
+  const input = { store, scope: { repositoryId: scope.repositoryId }, fence: renewed, hostRoot: '/host', executionRoot: '/execution' };
+  assert.deepEqual(await recoverHostExecution(input), { allowed: true });
+  for (const owner of [
+    { fence: { ...renewed, replayKey: 'different' }, activeTimeRequestKey: null, activeTimeStartedAt: null },
+    { fence: renewed, activeTimeRequestKey: 'a'.repeat(64), activeTimeStartedAt: '2026-01-01T00:00:00Z' },
+  ]) {
+    await assert.rejects(recoverHostExecution({ ...input, store: { ...store, async observeExecutionOwnerForRecovery() { return owner; } } }), /evidence/);
+  }
+  await assert.rejects(recoverHostExecution({ ...input, store: { ...store,
+    async recoverBudgetIdentity() { return { scope, unsettled: true }; },
+  } }), /evidence/);
+  await assert.rejects(recoverHostExecution({ ...input, store: { ...store,
+    async confirmSettledExecutionOwnership() { return { allowed: false }; },
+  } }), /evidence/);
+  assert.equal(confirmed, 1);
 });

@@ -8,7 +8,7 @@ import { currentOperationPolicyReference, INITIAL_OPERATION_LIMITS, matchesCurre
 
 test('the proposal reference survives serialization without becoming approval', () => {
   const reference = currentOperationPolicyReference();
-  assert.equal(reference.version, '1.0.0-proposed.9');
+  assert.equal(reference.version, '1.0.0-proposed.10');
   assert.equal(Object.hasOwn(INITIAL_OPERATION_LIMITS, 'toolInvocations'), false);
   assert.equal(Object.hasOwn(INITIAL_OPERATION_LIMITS, 'transportAttempts'), false);
   assert.equal(INITIAL_OPERATION_LIMITS.controllerAttempts, 8);
