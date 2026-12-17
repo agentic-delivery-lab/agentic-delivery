@@ -11,6 +11,9 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add isolated Linux host recovery journaling and exact-fence evidence transfer
+  for the proposed operation budget. Runtime admission remains held.
+
 - Add source-only, one-use reservations for protected GitHub writes and Git
   pushes, bound to the exact action and live execution owner. Runtime admission
   and database migration remain separate.

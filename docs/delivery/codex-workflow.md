@@ -634,6 +634,26 @@ withdrawn universal tool budget has no SQL resource or admission gate.
 Disposable PostgreSQL tests prove SQL counter, active-time and fencing behavior,
 not Neon transport, runtime interception or activation.
 
+The isolated Linux host helper keeps a private, synchronized journal outside
+the disposable execution root. Before token issuance, the trusted controller
+records the exact operation, scope digest and receipt fence. It records a
+known issued token before starting a transient systemd user unit. Recovery
+checks the exact unit invocation and control group, stops it, verifies that
+the group is empty, and revokes the recorded token before returning evidence.
+An unknown issuance, missing unit identity, failed revocation or ambiguous
+shutdown holds the account. A reboot proves the old processes ended but does
+not prove token revocation. A lost revocation response requires reconciliation.
+
+The host directory and user manager must be controlled by the trusted operator
+and inaccessible to task sandboxes. A task must not be able to start other
+host units, move processes out of its control group, or read the journal.
+Commands passed to the host must not contain credentials. The helper does not
+establish those isolation properties, admit a runtime or authorize an action.
+The recovery adapter binds its evidence to the exact durable operation and
+previous receipt fence before requesting a transfer under the renewed fence.
+The existing Actions admission hold remains in place until the complete
+composition is independently qualified and approved.
+
 Migration 0013 and the protected-action runner add one-use reservations for
 GitHub writes and Git pushes. The controller assigns a stable action ID across
 retries. The request key binds that ID to the operation, and the ledger records
