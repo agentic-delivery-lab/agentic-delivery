@@ -141,6 +141,7 @@
         "operation-active-time-allowance",
         "operation-attempt-receipts",
         "operation-budget-policy-identity",
+        "operation-host-admission",
         "operation-protected-action-runner",
         "operation-resource-budget-store",
         "operation-runtime-admission",
@@ -335,6 +336,7 @@
         "operation-active-time-allowance",
         "operation-attempt-receipts",
         "operation-budget-policy-identity",
+        "operation-host-admission",
         "operation-protected-action-runner",
         "operation-resource-budget-store",
         "operation-runtime-admission",
@@ -521,6 +523,7 @@
         "operation-active-time-allowance",
         "operation-attempt-receipts",
         "operation-budget-policy-identity",
+        "operation-host-admission",
         "operation-protected-action-runner",
         "operation-resource-budget-store",
         "operation-runtime-admission",
@@ -608,6 +611,7 @@
         "operation-active-time-allowance",
         "operation-attempt-receipts",
         "operation-budget-policy-identity",
+        "operation-host-admission",
         "operation-protected-action-runner",
         "operation-resource-budget-store",
         "operation-runtime-admission",
@@ -1342,6 +1346,21 @@
       "id": "operation-budget-policy-identity",
       "path": "scripts/lib/operation-budget-policy.mjs",
       "location": "scripts/lib/operation-budget-policy.mjs",
+      "kind": "validator",
+      "enforcement": "deterministic",
+      "adrs": [
+        "ADR-0009",
+        "ADR-0018"
+      ],
+      "domains": [
+        "agentic-delivery-control-plane",
+        "agentic-delivery-governance"
+      ]
+    },
+    {
+      "id": "operation-host-admission",
+      "path": "scripts/lib/operation-host-admission.mjs",
+      "location": "scripts/lib/operation-host-admission.mjs",
       "kind": "validator",
       "enforcement": "deterministic",
       "adrs": [

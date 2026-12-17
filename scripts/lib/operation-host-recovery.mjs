@@ -35,6 +35,19 @@ function settleOnHost(request) {
   });
 }
 
+// The trusted controller runs outside the supervised execution unit. A
+// successful response requires the host journal to confirm shutdown and
+// revocation for this exact operation and fence.
+export async function confirmHostExecutionShutdown({ scope, fence, hostRoot, executionRoot }) {
+  if (!scope?.operationId || ![hostRoot, executionRoot].every(value => typeof value === 'string' && path.isAbsolute(value))) throw hold();
+  const binding = hostRecoveryScope(scope, fence);
+  const proof = await settleOnHost({ hostRoot, executionRoot, operation: scope.operationId,
+    scope: binding, fence: fence.leaseToken });
+  if (proof.operation !== scope.operationId || proof.scope !== binding || proof.fence !== fence.leaseToken
+    || proof.shutdownConfirmed !== true || proof.tokenRevocationConfirmed !== true) throw hold();
+  return { scope: { ...scope }, fence: { ...fence }, shutdownConfirmed: true, tokenRevocationConfirmed: true };
+}
+
 // This does not admit a runtime or start a process. It transfers only the
 // exact previously observed owner under a separately admitted renewed fence.
 export async function recoverHostExecution({ store, scope, fence, hostRoot, executionRoot }) {

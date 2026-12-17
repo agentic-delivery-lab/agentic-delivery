@@ -8,7 +8,7 @@ import { currentOperationPolicyReference, INITIAL_OPERATION_LIMITS, matchesCurre
 
 test('the proposal reference survives serialization without becoming approval', () => {
   const reference = currentOperationPolicyReference();
-  assert.equal(reference.version, '1.0.0-proposed.10');
+  assert.equal(reference.version, '1.0.0-proposed.11');
   assert.equal(Object.hasOwn(INITIAL_OPERATION_LIMITS, 'toolInvocations'), false);
   assert.equal(Object.hasOwn(INITIAL_OPERATION_LIMITS, 'transportAttempts'), false);
   assert.equal(INITIAL_OPERATION_LIMITS.controllerAttempts, 8);
@@ -42,7 +42,7 @@ for (const [name, changedFile, before, after] of [
       'scripts/lib/operation-controller-session.mjs', 'scripts/lib/operation-host-recovery.mjs',
       'scripts/lib/host_operation_supervisor.py', 'scripts/lib/strategy-context.mjs',
       'scripts/lib/validation-profile.mjs', 'scripts/lib/issue-field-api.mjs',
-      'scripts/lib/operation-receipt.mjs', 'scripts/lib/operation-runtime-admission.mjs', 'docs/architecture/operation-attempt-receipt.schema.json',
+      'scripts/lib/operation-receipt.mjs', 'scripts/lib/operation-runtime-admission.mjs', 'scripts/lib/operation-host-admission.mjs', 'docs/architecture/operation-attempt-receipt.schema.json',
       'docs/architecture/delivery-evidence.schema.json',
       'api/github/migrations/0011-operation-active-time.sql',
       'api/github/migrations/0012-operation-execution-owner.sql',

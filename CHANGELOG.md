@@ -11,6 +11,9 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Verify separate owner and host signatures and read-only Linux mounts for
+  source-only runtime admission and exact-fence recovery. Actions remain held.
+
 - Bind source-only durable operation admission and receipts to the selected
   context and an independently attested immutable host runtime. Actions remain
   held pending separate runtime qualification and approval.
