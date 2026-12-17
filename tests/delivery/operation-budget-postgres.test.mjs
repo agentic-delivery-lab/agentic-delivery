@@ -52,6 +52,62 @@ const client = { query:async (statement,values) => {
 } };
 const key = (value) => createHash('sha256').update(value).digest('hex');
 
+test('real PostgreSQL receipt retry resumes the same durable session without replaying protected actions', {skip:!enabled}, async () => {
+  await migrateBudgetFixture();
+  const scope = { operationId:randomUUID(), repositoryId:'101', issue:7311, controllerCommit:'a'.repeat(40),
+    policySha256:currentOperationPolicyReference().sha256, contextSha256:'c'.repeat(64), runtimeSha256:'d'.repeat(64) };
+  const replayKey = `receipt-resume:${randomUUID()}`;
+  const first = {replayKey, leaseToken:'7311:1', workflowRunId:'7311', workflowRunAttempt:1};
+  const next = {replayKey, leaseToken:'7312:1', workflowRunId:'7312', workflowRunAttempt:1};
+  const profileReference = {id:'fixture', controllerCommit:scope.controllerCommit};
+  const receipts = new NeonReplayStore({client});
+  const store = new OperationBudgetStore({client});
+  const identity = fence => ({ originRepository:'fixture/repo', originRepositoryId:scope.repositoryId,
+    sourceIssueNumber:scope.issue, controllerCommit:scope.controllerCommit, workflowRunId:fence.workflowRunId,
+    workflowRunAttempt:fence.workflowRunAttempt });
+  const session = (fence, mode) => new DurableOperationSession({store, scope, fence, profileReference, mode,
+    async confirmShutdown() { return {scope, fence, shutdownConfirmed:true, tokenRevocationConfirmed:true}; } });
+  const admit = async fence => {
+    await receipts.ensureControllerReceipt(replayKey);
+    assert.equal((await receipts.claimController(replayKey,{leaseToken:fence.leaseToken})).status,'claimed');
+    await receipts.recordControllerIdentity(replayKey,{leaseToken:fence.leaseToken,identity:identity(fence)});
+  };
+  let executions = 0;
+  const publish = async () => { executions++; };
+  const action = s => s.protectedAction('protected-github-write','comment:plan','POST /issues/7311/comments',Buffer.from('{}'),publish);
+  const finish = s => s.finish({shutdownConfirmed:true,tokenRevocationConfirmed:true});
+  try {
+    await admit(first);
+    const original = session(first,'new');
+    await original.start(); original.bindContext(scope.contextSha256,profileReference);
+    await original.reserve('model'); await original.reserve('validation'); await action(original);
+    const settled = original.snapshot(await finish(original));
+    await receipts.retryController(replayKey,{leaseToken:first.leaseToken,identity:identity(first),baseDelayMs:0,maxDelayMs:0});
+    await admit(next);
+    const resumed = session(next,'resume');
+    const consumed = resumed.snapshot(await resumed.start());
+    resumed.bindContext(scope.contextSha256,profileReference);
+    assert.equal(consumed.model,1); assert.equal(consumed.validation,1); assert.equal(consumed.controller,2);
+    assert.ok(consumed.activeTimeMs >= settled.activeTimeMs);
+    await assert.rejects(action(resumed), /reconciliation/);
+    assert.equal(executions,1, 'a retried receipt cannot repeat a protected write');
+    assert.equal((await store.reserve(scope,'model',key('stale-receipt'),first)).allowed,false);
+    await resumed.reserve('model');
+    await resumed.protectedAction('protected-github-write','comment:result','POST /issues/7311/comments',Buffer.from('{}'),publish);
+    assert.equal(executions,2);
+    const final = resumed.snapshot(await finish(resumed));
+    assert.equal(final.model,2); assert.equal(final.validation,1); assert.equal(final.controller,2);
+    await receipts.completeController(replayKey,{leaseToken:next.leaseToken,identity:identity(next)});
+    assert.equal((await receipts.controllerReceipt(replayKey)).status,'completed');
+    assert.equal((await receipts.claimController(replayKey,{leaseToken:'7313:1'})).status,'completed');
+  } finally {
+    await databaseQuery('DELETE FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid',[scope.operationId]);
+    await databaseQuery('DELETE FROM public.delivery_operation_reservations WHERE operation_id=$1::uuid',[scope.operationId]);
+    await databaseQuery('DELETE FROM public.delivery_operation_budgets WHERE operation_id=$1::uuid',[scope.operationId]);
+    await databaseQuery('DELETE FROM public.webhook_controller_receipts WHERE replay_key=$1',[replayKey]);
+  }
+});
+
 async function migrateBudgetFixture() {
   const migrations = new URL('../../api/github/migrations/',import.meta.url);
   for (const file of (await readdir(migrations)).filter((name) => name.endsWith('.sql')).sort()) await databaseQuery(await readFile(new URL(file,migrations),'utf8'));
