@@ -388,7 +388,7 @@ function tomlValue(value) {
 }
 
 export class CodexClient extends EventEmitter {
-  constructor({ command = 'codex', args = [], cwd, env = serverEnvironment(), runtime, readableFiles = [], timeoutMs = 30_000, approvedMcpServers = [] } = {}) {
+  constructor({ command = 'codex', args = [], cwd, env = serverEnvironment(), runtime, readableFiles = [], timeoutMs = 30_000, approvedMcpServers = [], spawnServer = spawn } = {}) {
     super();
     this.pending = new Map();
     this.nextId = 0;
@@ -401,7 +401,7 @@ export class CodexClient extends EventEmitter {
     this.toolEnv = modelEnvironment(this.processEnv, this.runtime);
     this.permissions = deliveryPermissions([...runtimeFiles(this.processEnv), ...readableFiles], this.runtime);
     this.stderr = '';
-    this.child = spawn(command, [...args, '-c', AUTH_STORAGE_CONFIG, '-c', DEFAULT_PERMISSION_CONFIG,
+    this.child = spawnServer(command, [...args, '-c', AUTH_STORAGE_CONFIG, '-c', DEFAULT_PERMISSION_CONFIG,
       '-c', `permissions=${tomlValue(this.permissions)}`,
       '-c', `shell_environment_policy=${tomlValue({inherit:'none', set:this.toolEnv})}`,
       '-c', 'allow_login_shell=false', '-c', 'features.plugins=false', '-c', 'features.apps=false',

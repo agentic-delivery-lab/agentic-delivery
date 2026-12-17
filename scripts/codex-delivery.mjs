@@ -521,7 +521,7 @@ export async function deliver(env = process.env, dependencies = {}) {
 
   await mkdir(issueRoot, { recursive: true, mode: 0o700 });
   const workspace = path.join(issueRoot, 'workspace');
-  const codexHome = path.join(issueRoot, 'codex-home');
+  const codexHome = dependencies.operationRuntime?.codexHome ?? path.join(issueRoot, 'codex-home');
   const authBridge = path.join(codexHome, 'auth.json');
   const serviceAuth = path.join(env.CODEX_AUTH_HOME || '/var/lib/github-runner/.codex', 'auth.json');
   let runTools;
@@ -692,6 +692,7 @@ export async function deliver(env = process.env, dependencies = {}) {
   process.once('SIGINT', cancel);
   let overall = setTimeout(cancel, OVERALL_TIMEOUT_MS);
   let appProvider = null;
+  const hostExecution = dependencies.operationRuntime?.hostExecution;
   let preflightComplete = false;
   let runtimePrepared = false;
   try {
@@ -816,6 +817,10 @@ export async function deliver(env = process.env, dependencies = {}) {
     }
     await beginActiveTime();
     const endpoint = `https://api.github.com/repos/${repository}`;
+    if (hostExecution) {
+      if (!appCredentialsConfigured) throw Object.assign(new Error('Supervised execution requires an issued GitHub App token.'), { code: 'OPERATION_BUDGET_HOLD' });
+      await hostExecution.prepare();
+    }
     appProvider = appCredentialsConfigured
       ? new GithubAppTokenProvider({
         repository: env.GITHUB_REPOSITORY,
@@ -826,6 +831,7 @@ export async function deliver(env = process.env, dependencies = {}) {
         permissions: githubAppTokenPermissions('delivery'),
         fetchImpl: fetchApi,
         requestTimeoutMs: () => Math.min(30_000, requireActiveTime()),
+        onIssuedToken: hostExecution ? token => hostExecution.recordToken(token) : undefined,
       })
       : null;
     const originToken = appProvider
@@ -1276,10 +1282,20 @@ export async function deliver(env = process.env, dependencies = {}) {
       await beginActiveTime();
       await mkdir(codexHome, { recursive: true, mode: 0o700 });
       await mkdir(runHome, { recursive: true, mode: 0o700 });
-      if (!(await exists(authBridge)) && await exists(serviceAuth)) await symlink(serviceAuth, authBridge);
-      const codexEnvironment = { ...env, HOME: runHome, CODEX_HOME: codexHome, CODEX_AUTH_HOME: undefined };
+      if (hostExecution) {
+        if (!(await exists(authBridge))) throw Object.assign(new Error('The dedicated Codex auth store requires host provisioning.'), { code: 'OPERATION_ADMISSION_HOLD' });
+      } else if (!(await exists(authBridge)) && await exists(serviceAuth)) await symlink(serviceAuth, authBridge);
+      if (hostExecution && !(await exists(workspace))) {
+        await execute('git', ['clone', '--branch', 'main', `https://github.com/${repository}.git`, workspace], {
+          env: gitEnv(originToken), timeout: Math.min(120_000, requireActiveTime()),
+        });
+      }
+      const codexEnvironment = hostExecution ? hostExecution.serverEnvironment(runHome, codexHome)
+        : { ...env, HOME: runHome, CODEX_HOME: codexHome, CODEX_AUTH_HOME: undefined };
       await requireBoundSource();
       client = createClient({ ...(admittedCodexCommand ? { command: admittedCodexCommand } : {}),
+        ...(hostExecution ? { spawnServer: (command, args, options) => hostExecution.spawn(command, args, options,
+          requireActiveTime(), [workspace, codexHome, runHome, runTools]) } : {}),
         cwd: controllerRoot, env: codexEnvironment, readableFiles:[controllerRoot], runtime:runTools, approvedMcpServers });
       const executeTool = client.exec.bind(client);
       client.exec = async (command, cwd, timeout = 600_000, profile) => {
@@ -1893,6 +1909,7 @@ legacy owner-only rule in the base instruction file.`;
     // If shutdown cannot be confirmed, deliberately retain the account lock.
     try {
       await client?.close();
+      if (hostExecution?.attempted) await durableSession.requireShutdownProof();
       ownedExecutionStopped = true;
       if (activeSegmentStarted && !durableSession) {
         state.activeTime = settleActiveTime(state.activeTime, { owner: activeOwner, nowMs: now() });
@@ -1904,7 +1921,14 @@ legacy owner-only rule in the base instruction file.`;
     }
     finally {
       try {
-        issuedTokenRevocationConfirmed = appProvider ? await appProvider.revoke() === true : true;
+        if (hostExecution?.attempted) {
+          issuedTokenRevocationConfirmed = ownedExecutionStopped;
+          // A failed journal write may leave a known token only in memory.
+          // Try revocation without treating it as proof of host settlement.
+          if (!issuedTokenRevocationConfirmed && appProvider) await appProvider.revoke();
+        } else {
+          issuedTokenRevocationConfirmed = appProvider ? await appProvider.revoke() === true : true;
+        }
         if (!issuedTokenRevocationConfirmed && state) {
           state.status = 'paused';
           state.issuedTokenCleanupPending = true;
@@ -1947,13 +1971,13 @@ legacy owner-only rule in the base instruction file.`;
           }
         } finally {
           if (ownedExecutionStopped && runtimePrepared) {
-            await unlink(authBridge).catch(() => {});
+            if (!hostExecution) await unlink(authBridge).catch(() => {});
             if (runTools) await rm(runTools, { recursive: true, force: true }).catch(() => {});
             await rm(runHome, { recursive: true, force: true }).catch(() => {});
           }
           if (runtimePrepared && state?.status === 'ready' && terminalRecorded && issuedTokenRevocationConfirmed && ownedExecutionStopped && (!activeSegmentStarted || activeTimeSettled)) {
             await rm(workspace, { recursive: true, force: true }).catch(() => {});
-            await rm(codexHome, { recursive: true, force: true }).catch(() => {});
+            if (!hostExecution) await rm(codexHome, { recursive: true, force: true }).catch(() => {});
           }
           await lock.close();
           // Receipt persistence can fail after execution cleanup succeeds.

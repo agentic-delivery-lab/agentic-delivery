@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { operationRuntimeDigest } from './operation-runtime-admission.mjs';
+import { createHostExecution } from './operation-host-execution.mjs';
 import { confirmHostExecutionShutdown } from './operation-host-recovery.mjs';
 
 const authority = '/etc/agentic-delivery/runtime-authority';
@@ -18,7 +19,7 @@ const exact = (value, keys) => value && typeof value === 'object' && !Array.isAr
 const digest = value => createHash('sha256').update(value).digest('hex');
 const inside = (root, file) => file === root || file.startsWith(root === '/' ? '/' : root + path.sep);
 const canonical = file => typeof file === 'string' && path.isAbsolute(file) && path.resolve(file) === file;
-const hostHelpers = ['/usr/bin/python3', '/usr/bin/systemctl', '/usr/bin/systemd-run'];
+const hostHelpers = ['/usr/bin/python3', '/usr/bin/systemctl', '/usr/bin/systemd-run', '/usr/bin/env'];
 
 // Linux reports per-mount read-only flags before the separator. Reject ambiguous
 // stacked mounts instead of assuming which one the kernel will resolve.
@@ -87,16 +88,18 @@ export function verifySignedHostAdmission({ ownerEnvelope, hostEnvelope, ownerKe
       && Array.isArray(approved.immutableRoots) && approved.immutableRoots.length > 0
       && approved.immutableRoots.length <= 128 && approved.immutableRoots.every(canonical));
     check(exact(host, ['schemaVersion', 'scope', 'fence', 'actor', 'runtimeSha256', 'ownerApprovalSha256',
-      'mode', 'hostRoot', 'executionRoot', 'isolationVerified', 'immutableVerified', 'expiresAt'])
+      'mode', 'hostRoot', 'executionRoot', 'codexHome', 'isolationVerified', 'immutableVerified', 'expiresAt'])
       && host.schemaVersion === 1 && Number.isSafeInteger(host.expiresAt) && host.expiresAt > now
       && host.isolationVerified === true && host.immutableVerified === true
       && ['new', 'resume', 'recover'].includes(host.mode) && canonical(host.hostRoot) && canonical(host.executionRoot)
+      && canonical(host.codexHome) && !inside(host.hostRoot, host.codexHome) && !inside(host.codexHome, host.hostRoot)
+      && !inside(host.executionRoot, host.codexHome) && !inside(host.codexHome, host.executionRoot)
       && !inside(host.hostRoot, host.executionRoot) && !inside(host.executionRoot, host.hostRoot)
       && isDeepStrictEqual(host.scope, scope) && isDeepStrictEqual(host.fence, fence)
       && typeof actor === 'string' && actor.length > 0 && host.actor === actor
       && host.ownerApprovalSha256 === owner.sha256 && host.runtimeSha256 === operationRuntimeDigest(manifest)
       && scope.runtimeSha256 === host.runtimeSha256);
-    check(Array.isArray(requiredHelpers) && requiredHelpers.length === 3 && requiredHelpers.every(canonical));
+    check(Array.isArray(requiredHelpers) && requiredHelpers.length === 4 && requiredHelpers.every(canonical));
     check(requiredHelpers.every(helper => manifest.runtimeFiles.some(file => file?.path === helper
       && typeof file.sha256 === 'string' && /^[0-9a-f]{64}$/.test(file.sha256))));
     const files = [manifest.codexExecutable, manifest.nodeExecutable, ...manifest.runtimeFiles];
@@ -105,7 +108,7 @@ export function verifySignedHostAdmission({ ownerEnvelope, hostEnvelope, ownerKe
       && immutableRootsVerified(approved.immutableRoots, required) === true);
     return { proof: { scope: structuredClone(scope), fence: structuredClone(fence), actor,
       runtimeSha256: host.runtimeSha256, approved: true, immutable: true },
-    mode: host.mode, hostRoot: host.hostRoot, executionRoot: host.executionRoot };
+    mode: host.mode, hostRoot: host.hostRoot, executionRoot: host.executionRoot, codexHome: host.codexHome };
   } catch { throw hold(); }
 }
 
@@ -148,8 +151,15 @@ async function readAdmission(request) {
       else check(info.isFile() && file === target);
       return target;
     }));
-    return verifySignedHostAdmission({ ...request, ownerEnvelope, hostEnvelope, ownerKey, hostKey, requiredHelpers, now: Date.now(),
+    const admitted = verifySignedHostAdmission({ ...request, ownerEnvelope, hostEnvelope, ownerKey, hostKey, requiredHelpers, now: Date.now(),
       immutableRootsVerified: (approvedRoots, required) => readOnlyMounts(mounts, [...approvedRoots, ...required, '/usr/bin', ...hostHelpers]) });
+    const home = await lstat(admitted.codexHome);
+    const auth = await lstat(path.join(admitted.codexHome, 'auth.json'));
+    check(home.isDirectory() && home.uid === process.getuid() && !(home.mode & 0o077)
+      && await realpath(admitted.codexHome) === admitted.codexHome
+      && auth.isFile() && auth.uid === process.getuid() && auth.nlink === 1 && !(auth.mode & 0o077)
+      && !inside(controllerRoot, admitted.codexHome) && !inside(admitted.codexHome, controllerRoot));
+    return admitted;
   } catch { throw hold(); }
 }
 
@@ -160,11 +170,13 @@ export async function createHostOperationRuntime({ store, scope, fence, actor, m
   const request = { scope, fence, actor, manifest };
   const admitted = await readAdmission(request);
   return { store, scope, fence, manifest, profileReference, mode: admitted.mode,
-    hostRoot: admitted.hostRoot, executionRoot: admitted.executionRoot,
+    hostRoot: admitted.hostRoot, executionRoot: admitted.executionRoot, codexHome: admitted.codexHome,
+    hostExecution: createHostExecution({ scope, fence, hostRoot: admitted.hostRoot, executionRoot: admitted.executionRoot,
+      codexHome: admitted.codexHome, manifest, controllerRoot }),
     verifyHostAdmission: async input => {
       const current = await readAdmission(input);
       check(current.mode === admitted.mode && current.hostRoot === admitted.hostRoot
-        && current.executionRoot === admitted.executionRoot);
+        && current.executionRoot === admitted.executionRoot && current.codexHome === admitted.codexHome);
       return current.proof;
     },
     confirmShutdown: ({ scope: currentScope, fence: currentFence }) => confirmHostExecutionShutdown({

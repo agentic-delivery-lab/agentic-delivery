@@ -13,8 +13,10 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -107,6 +109,52 @@ class SystemdHost:
                    "--property=Restart=no", "--property=NoNewPrivileges=yes", f"--property=RuntimeMaxSec={seconds}",
                    "--", *command])
 
+    def start_attached(self, unit, description, command, seconds, cwd, environment, host_root, execution_root, writable_paths, read_only_paths):
+        # --pipe connects only the service's protocol streams. Clear the
+        # manager's inherited environment before starting the admitted binary.
+        home = Path.home()
+        info = home.stat()
+        hidden = {}
+        for directory in ("/home", "/root", "/etc", "/var", "/opt", "/srv", "/mnt", "/media", "/run", "/tmp",
+                          str(host_root), str(execution_root)):
+            try:
+                item = Path(directory).stat()
+                hidden[directory] = [item.st_dev, item.st_ino]
+            except FileNotFoundError:
+                pass
+        public = [file for file in ("/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/hosts",
+                  "/etc/resolv.conf", "/etc/ld.so.cache", "/etc/gai.conf", "/etc/localtime",
+                  "/etc/ssl/certs", "/etc/ssl/cert.pem") if Path(file).exists()]
+        private_roots = [directory + ":ro" for directory in ("/etc", "/var", "/opt", "/srv", "/mnt", "/media", "/run")
+                         if Path(directory).is_dir()]
+        sandbox = {"namespaces": {name: os.readlink("/proc/self/ns/" + name) for name in ("pid", "mnt", "user")},
+                   "home": str(home), "homeIdentity": [info.st_dev, info.st_ino],
+                   "hidden": hidden,
+                   "forbidden": [str(host_root / ".lock"), "/etc/agentic-delivery/runtime-authority/owner.pub",
+                                 f"/run/user/{os.getuid()}/bus"],
+                   "readOnly": read_only_paths, "writable": writable_paths}
+        helper = str(Path(__file__).with_name("host_operation_sandbox.py").resolve())
+        args = ["/usr/bin/systemd-run", "--user", "--quiet", "--pipe", "--wait", "--expand-environment=no",
+                f"--unit={unit}", f"--description={description}", "--slice=app.slice",
+                "--property=ExitType=cgroup", "--property=KillMode=control-group",
+                "--property=SendSIGKILL=yes", "--property=Restart=no",
+                "--property=NoNewPrivileges=yes", f"--property=RuntimeMaxSec={seconds}",
+                "--property=PrivateUsers=yes", "--property=PrivatePIDs=yes",
+                "--property=ProtectProc=invisible", "--property=ProtectSystem=strict",
+                "--property=ProtectHome=tmpfs",
+                "--property=PrivateDevices=yes",
+                "--property=TemporaryFileSystem=" + " ".join(private_roots),
+                "--property=RestrictNamespaces=yes", "--property=PrivateTmp=yes",
+                "--property=BindPaths=" + " ".join(writable_paths),
+                "--property=BindReadOnlyPaths=" + " ".join([*read_only_paths, *public]),
+                "--property=ReadWritePaths=" + " ".join(writable_paths),
+                f"--property=InaccessiblePaths=-{host_root} -/etc/agentic-delivery/runtime-authority -/run/user/{os.getuid()}",
+                f"--working-directory={cwd}", "--", "/usr/bin/env", "-i",
+                *[f"{key}={value}" for key, value in environment.items()],
+                "/usr/bin/python3", "-I", "-B", helper, json.dumps(sandbox, separators=(",", ":")), *command]
+        return subprocess.Popen(args, stdin=subprocess.PIPE, env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()),
+                                           "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}", "LC_ALL": "C"})
+
     def observe(self, unit):
         output = self._run(["/usr/bin/systemctl", "--user", "show", unit,
                             "--property=Id,Description,LoadState,ActiveState,SubState,InvocationID,ControlGroup,Transient,KillMode,Slice,ExitType"])
@@ -168,6 +216,7 @@ class HostOperationSupervisor:
 
     def __init__(self, root, execution_root, host=None, revoke=revoke_github_token):
         self.root = _private_directory(root, execution_root)
+        self.execution_root = Path(execution_root)
         self.host = host or SystemdHost()
         self.revoke = revoke
 
@@ -250,6 +299,71 @@ class HostOperationSupervisor:
             record.update(state="running", invocation=observed["InvocationID"], group=observed["ControlGroup"])
             _save(path, record)
 
+    def launch_attached(self, operation, scope, fence, command, seconds, cwd, environment, read_only_paths, writable_paths, codex_home):
+        allowed = {"PATH", "HOME", "LANG", "CODEX_HOME"}
+        if (not isinstance(command, list) or not command or not all(isinstance(s, str) and s and "\0" not in s for s in command)
+                or not Path(command[0]).is_absolute() or type(seconds) is not int or not 1 <= seconds <= 1800
+                or not isinstance(cwd, str) or not Path(cwd).is_absolute() or Path(cwd).resolve() != Path(cwd)
+                or any(c.isspace() or c in "\\%" for c in str(self.root) + str(self.execution_root))
+                or not isinstance(read_only_paths, list) or not 1 <= len(read_only_paths) <= 1024
+                or not all(isinstance(p, str) and Path(p).is_absolute() and Path(p).resolve() == Path(p)
+                           and not any(c.isspace() or c in "\\%" for c in p)
+                           and p not in ("/", "/home", "/root", "/run", "/run/user") for p in read_only_paths)
+                or not isinstance(writable_paths, list) or not 1 <= len(writable_paths) <= 4
+                or not isinstance(codex_home, str) or not Path(codex_home).is_absolute()
+                or Path(codex_home).resolve() != Path(codex_home) or not Path(codex_home).is_dir()
+                or Path(codex_home) == self.root or self.root in Path(codex_home).parents
+                or Path(codex_home) in self.root.parents or Path(codex_home) == self.execution_root
+                or self.execution_root in Path(codex_home).parents or Path(codex_home) in self.execution_root.parents
+                or environment.get("CODEX_HOME") != codex_home or codex_home not in writable_paths
+                or not all(isinstance(p, str) and Path(p).is_absolute() and Path(p).resolve() == Path(p)
+                           and Path(p).is_dir() and (self.execution_root in Path(p).parents or p == codex_home)
+                           and not any(c.isspace() or c in "\\%" for c in p) for p in writable_paths)
+                or any(Path(w) == Path(r) or Path(w) in Path(r).parents or Path(r) in Path(w).parents
+                       for w in writable_paths for r in read_only_paths)
+                or not isinstance(environment, dict) or not set(environment).issubset(allowed)
+                or any(environment.get(key) not in writable_paths for key in ("HOME", "CODEX_HOME") if key in environment)
+                or not all(isinstance(v, str) and "\0" not in v for v in environment.values())):
+            _hold()
+        with self._locked(operation, fence) as path:
+            record = self._read(path, operation, scope, fence)
+            if record["state"] != "ready" or record["boot"] != _boot():
+                _hold()
+            record["state"] = "launching"
+            _save(path, record)
+            child = self.host.start_attached(record["unit"], "Agentic delivery " + record["nonce"],
+                                             command, seconds, cwd, environment, self.root, self.execution_root, writable_paths, read_only_paths)
+            # The journal remains in launching state if observation fails.
+            # Recovery must identify the exact unit before revoking its token.
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    observed = self._observe(record)
+                    break
+                except SupervisorHold:
+                    if child.poll() is not None or time.monotonic() >= deadline:
+                        _hold()
+                    time.sleep(0.05)
+            record.update(state="running", invocation=observed["InvocationID"], group=observed["ControlGroup"])
+            _save(path, record)
+        # Do not deliver protocol requests until the exact invocation and
+        # cgroup are durable. stdout and stderr belong to the service.
+        try:
+            while child.poll() is None:
+                readable, _, _ = select.select([0], [], [], 0.1)
+                if not readable:
+                    continue
+                data = os.read(0, 65536)
+                if not data:
+                    break
+                child.stdin.write(data)
+                child.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            child.stdin.close()
+        return child.wait()
+
     def _observe(self, record):
         observed = self.host.observe(record["unit"])
         expected_group = self.host.group_for(record["unit"])
@@ -289,7 +403,7 @@ class HostOperationSupervisor:
             if record["state"] == "issuing" or not record.get("token"):
                 _hold()
             if record["state"] in ("launching", "running", "stopping"):
-                if record["boot"] == _boot() and record["state"] == "stopping" and self._stopped(record):
+                if record["boot"] == _boot() and record.get("group") and self._stopped(record):
                     pass
                 elif record["boot"] == _boot():
                     observed = self._observe(record)
@@ -320,14 +434,22 @@ if __name__ == "__main__":
     # Errors deliberately exclude journal contents and subprocess diagnostics.
     import sys
     try:
-        raw = sys.stdin.buffer.read(8193)
-        if len(raw) > 8192:
+        attached = len(sys.argv) == 2 and sys.argv[1] == "--attached"
+        if len(sys.argv) != (2 if attached else 1):
+            _hold()
+        limit = 1048576 if attached else 8192
+        with os.fdopen(3, "rb") if attached else contextlib.nullcontext(sys.stdin.buffer) as channel:
+            raw = channel.read(limit + 1)
+        if len(raw) > limit:
             _hold()
         request = json.loads(raw)
         action = request.get("action")
         base = {"action", "hostRoot", "executionRoot", "operation", "scope", "fence"}
-        extra = {"prepare": set(), "record-token": {"token"}, "start": {"command", "seconds"}, "settle": set()}
+        extra = {"prepare": set(), "record-token": {"token"}, "start": {"command", "seconds"},
+                 "settle": set(), "launch-attached": {"command", "seconds", "cwd", "environment", "readOnlyPaths", "writablePaths", "codexHome"}}
         if action not in extra or set(request) != base | extra[action]:
+            _hold()
+        if attached != (action == "launch-attached"):
             _hold()
         if action != "prepare" and not Path(request["hostRoot"]).is_dir():
             _hold()
@@ -339,6 +461,9 @@ if __name__ == "__main__":
             instance.record_token(*binding, request["token"])
         elif action == "start":
             instance.start(*binding, request["command"], request["seconds"])
+        elif action == "launch-attached":
+            sys.exit(instance.launch_attached(*binding, request["command"], request["seconds"],
+                                              request["cwd"], request["environment"], request["readOnlyPaths"], request["writablePaths"], request["codexHome"]))
         else:
             print(json.dumps(instance.settle(*binding), separators=(",", ":")))
     except Exception:

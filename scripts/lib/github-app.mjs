@@ -78,7 +78,7 @@ function appError(route, response) {
 }
 
 export class GithubAppTokenProvider {
-  constructor({ repository, appId, privateKey, installationId, permissions = {}, fetchImpl = fetch, now = () => Date.now(), requestTimeoutMs = () => 30_000 } = {}) {
+  constructor({ repository, appId, privateKey, installationId, permissions = {}, fetchImpl = fetch, now = () => Date.now(), requestTimeoutMs = () => 30_000, onIssuedToken } = {}) {
     if (!repository || !/^\d+$/.test(String(appId ?? '')) || !privateKey) throw new Error('GitHub App repository, numeric app ID, and private key are required.');
     this.repository = repository;
     this.appId = appId;
@@ -88,6 +88,8 @@ export class GithubAppTokenProvider {
     this.fetchImpl = fetchImpl;
     this.now = now;
     this.requestTimeoutMs = requestTimeoutMs;
+    this.onIssuedToken = onIssuedToken;
+    this.issuanceAttempted = false;
     this.pendingIssuance = new Set();
     this.cachedTokens = new Map();
     this.revocationUnconfirmed = false;
@@ -119,6 +121,7 @@ export class GithubAppTokenProvider {
     if (pending && typeof result?.token === 'string' && result.token) {
       this.issuedTokens.add(result.token);
       this.pendingIssuance.delete(pending);
+      if (this.onIssuedToken) await this.onIssuedToken(result.token);
     }
     return result;
   }
@@ -135,6 +138,12 @@ export class GithubAppTokenProvider {
     const cacheKey = `${narrowedIds.join(',')}|${JSON.stringify(requestedPermissions ?? {})}`;
     const cached = this.cachedTokens.get(cacheKey);
     if (cached && cached.expiresAt - this.now() > 90_000) return cached.value;
+    // The host journal owns one issuance per fence. Never mint a replacement
+    // after its token has been recorded, or after an uncertain first request.
+    if (this.onIssuedToken) {
+      if (this.issuanceAttempted) throw new Error('The supervised token issuance is already consumed; reconcile before retrying.');
+      this.issuanceAttempted = true;
+    }
     const appJwt = createGithubAppJwt({ appId: this.appId, privateKey: this.privateKey, now: this.now() });
     let installationId = this.installationId;
     if (!installationId) {

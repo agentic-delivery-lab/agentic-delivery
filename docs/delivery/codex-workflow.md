@@ -700,7 +700,7 @@ operation UUID, native repository ID, proposal-policy fingerprint, controller,
 model-turn and validation consumption, and the active-time reservation at the
 publication checkpoint. Tool consumption remains explicitly `null` as unknown
 telemetry; it must not be presented as zero or a configured tool ceiling. The
-proposal-policy version is now `1.0.0-proposed.11`. Saved operations with an
+proposal-policy version is now `1.0.0-proposed.12`. Saved operations with an
 older fingerprint require readmission without resetting spent allowance. The
 policy status remains proposed. The checkpoint does not claim final shutdown, settled total
 time, merge acceptance or milestone completion. Historical version-1 evidence
@@ -731,6 +731,20 @@ The CLI does not construct this host admission. Actions delivery remains
 held before execution. The isolated controller fixture uses a substitute store
 and shutdown proof. It does not establish a deployed runtime, live credential
 revocation, or approval of the new proposal fingerprint.
+
+The source host adapter journals issuance before requesting the single scoped
+GitHub App token and records the returned token before starting Codex. The
+token is never passed to the Codex service. A transient systemd user unit
+connects the app-server protocol through a gated pipe. Its trusted helper
+checks effective namespaces, privileges, read-only runtime paths and writable
+attempt directories before executing the admitted binary. The host must
+provision a dedicated private Codex home, bound by the signed host record.
+It persists credential rotation across attempts and is never deleted by
+controller cleanup. The controller retains the
+checkpoint and journal outside the service's writable view. Unknown issuance,
+launch or revocation remains held for reconciliation. The local systemd
+fixture uses a synthetic token and substitute revocation. Host provisioning,
+real token revocation and production execution remain unqualified and disabled.
 
 Codex startup and protocol failures publish only allowlisted error codes, HTTP
 status codes, and fixed diagnostic hints. For example, a recognized workspace
