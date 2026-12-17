@@ -1,0 +1,204 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+MODULE = Path(__file__).resolve().parents[2] / "scripts/lib/host_operation_supervisor.py"
+spec = importlib.util.spec_from_file_location("host_operation_supervisor", MODULE)
+supervisor = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(supervisor)
+
+
+class FakeHost:
+    def __init__(self):
+        self.units = {}
+        self.stops = []
+        self.empty = True
+        self.fail_start = False
+
+    def start(self, unit, description, command, seconds):
+        self.units[unit] = {"Id": unit, "Description": description, "Transient": "yes",
+                            "KillMode": "control-group", "InvocationID": "a" * 32,
+                            "ControlGroup": self.group_for(unit), "Slice": "app.slice", "ExitType": "cgroup"}
+        if self.fail_start:
+            raise supervisor.SupervisorHold("lost start response")
+
+    def observe(self, unit):
+        return self.units.get(unit, {"Id": unit, "LoadState": "not-found", "ActiveState": "inactive", "SubState": "dead"})
+
+    def group_for(self, unit):
+        return "/user.slice/app.slice/" + unit
+
+    def stop(self, unit):
+        self.stops.append(unit)
+        if self.empty:
+            self.units.pop(unit, None)
+
+    def group_empty(self, group):
+        return self.empty and not any(u["ControlGroup"] == group for u in self.units.values())
+
+
+class HostOperationSupervisorTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.execution = self.root / "execution"
+        self.execution.mkdir()
+        self.host = FakeHost()
+        self.revoked = []
+        self.instance = supervisor.HostOperationSupervisor(self.root / "host", self.execution,
+                                                            self.host, self.revoked.append)
+        self.operation = str(uuid.uuid4())
+        self.scope = "a" * 64
+        self.fence = "123:1"
+        self.token = "ghs_" + "a" * 36
+
+    def ready(self):
+        self.instance.prepare(self.operation, self.scope, self.fence)
+        self.instance.record_token(self.operation, self.scope, self.fence, self.token)
+
+    def start(self):
+        self.instance.start(self.operation, self.scope, self.fence, ["/usr/bin/sleep", "60"], 60)
+
+    def settle(self):
+        return self.instance.settle(self.operation, self.scope, self.fence)
+
+    def journal(self):
+        return next((self.root / "host").glob("*.json"))
+
+    def test_root_loss_and_exact_fence_recovery(self):
+        self.ready()
+        self.start()
+        shutil.rmtree(self.execution)
+        restarted = supervisor.HostOperationSupervisor(self.root / "host", self.execution,
+                                                        self.host, self.revoked.append)
+        with self.assertRaises((supervisor.SupervisorHold, FileNotFoundError)):
+            restarted.settle(self.operation, self.scope, "123:2")
+        proof = restarted.settle(self.operation, self.scope, self.fence)
+        self.assertEqual(proof, {"operation": self.operation, "scope": self.scope, "fence": self.fence,
+                                 "shutdownConfirmed": True, "tokenRevocationConfirmed": True})
+        self.assertEqual(self.revoked, [self.token])
+        self.assertNotIn(self.token, self.journal().read_text())
+        self.assertEqual(restarted.settle(self.operation, self.scope, self.fence), proof)
+        self.assertEqual(len(self.revoked), 1)
+
+    def test_unknown_issuance_holds_account_and_never_guesses(self):
+        self.instance.prepare(self.operation, self.scope, self.fence)
+        with self.assertRaises(supervisor.SupervisorHold):
+            self.settle()
+        with self.assertRaises(supervisor.SupervisorHold):
+            self.instance.prepare(str(uuid.uuid4()), self.scope, "124:1")
+        self.assertEqual(self.revoked, [])
+
+    def test_lost_start_response_recovers_exact_unit(self):
+        self.ready()
+        self.host.fail_start = True
+        with self.assertRaises(supervisor.SupervisorHold):
+            self.start()
+        self.assertEqual(json.loads(self.journal().read_text())["state"], "launching")
+        self.assertTrue(self.settle()["shutdownConfirmed"])
+        self.assertEqual(len(self.host.stops), 1)
+
+    def test_fast_exit_before_first_observation(self):
+        self.ready()
+        original_start = self.host.start
+        def fast_start(*args):
+            original_start(*args)
+            unit = self.host.units[args[0]]
+            unit.update(ControlGroup="", ActiveState="active", SubState="exited")
+        self.host.start = fast_start
+        self.start()
+        self.assertTrue(self.settle()["shutdownConfirmed"])
+
+    def test_mismatched_unit_and_nonempty_group_hold_credentials(self):
+        self.ready()
+        self.start()
+        unit = next(iter(self.host.units))
+        original = self.host.units[unit]["InvocationID"]
+        self.host.units[unit]["InvocationID"] = "b" * 32
+        with self.assertRaises(supervisor.SupervisorHold):
+            self.settle()
+        self.host.units[unit]["InvocationID"] = original
+        self.host.empty = False
+        with self.assertRaises(supervisor.SupervisorHold):
+            self.settle()
+        self.assertEqual(self.revoked, [])
+        self.host.empty = True
+        self.assertTrue(self.settle()["tokenRevocationConfirmed"])
+
+    def test_lost_revocation_response_retains_secret_and_owner(self):
+        self.ready()
+        self.start()
+        def fail(_token):
+            raise supervisor.SupervisorHold("lost revocation response")
+        self.instance.revoke = fail
+        with self.assertRaises(supervisor.SupervisorHold):
+            self.settle()
+        record = json.loads(self.journal().read_text())
+        self.assertEqual(record["state"], "stopped")
+        self.assertEqual(record["token"], self.token)
+        with self.assertRaises(supervisor.SupervisorHold):
+            self.instance.prepare(str(uuid.uuid4()), self.scope, "124:1")
+
+    def test_reboot_proves_process_exit_but_still_requires_revocation(self):
+        self.ready()
+        self.start()
+        with patch.object(supervisor, "_boot", return_value=str(uuid.uuid4())):
+            self.assertTrue(self.settle()["shutdownConfirmed"])
+        self.assertEqual(self.host.stops, [])
+        self.assertEqual(self.revoked, [self.token])
+
+    def test_private_paths_and_permissions(self):
+        with self.assertRaises(supervisor.SupervisorHold):
+            supervisor.HostOperationSupervisor(self.execution / "host", self.execution)
+        with self.assertRaises(supervisor.SupervisorHold):
+            supervisor.HostOperationSupervisor(self.root, self.execution)
+        public = self.root / "public"
+        public.mkdir(mode=0o755)
+        with self.assertRaises(supervisor.SupervisorHold):
+            supervisor.HostOperationSupervisor(public, self.execution)
+        self.ready()
+        self.journal().chmod(0o644)
+        with self.assertRaises(supervisor.SupervisorHold):
+            self.settle()
+
+    @unittest.skipUnless(os.environ.get("ADL_NATIVE_HOST_SUPERVISOR_TEST") == "1", "requires systemd user manager")
+    def test_native_transient_unit(self):
+        self.instance = supervisor.HostOperationSupervisor(self.root / "host", self.execution,
+                                                            revoke=self.revoked.append)
+        self.ready()
+        try:
+            self.start()
+            self.assertTrue(self.settle()["shutdownConfirmed"])
+            self.assertEqual(self.revoked, [self.token])
+        finally:
+            record = json.loads(self.journal().read_text())
+            if record["state"] in ("launching", "running", "stopping"):
+                try:
+                    self.instance.settle(self.operation, self.scope, self.fence)
+                except supervisor.SupervisorHold:
+                    # The exact test-owned unit is the only one eligible for cleanup.
+                    self.instance.host.stop(record["unit"])
+
+    @unittest.skipUnless(os.environ.get("ADL_NATIVE_HOST_SUPERVISOR_TEST") == "1", "requires systemd user manager")
+    def test_native_fast_exit(self):
+        self.instance = supervisor.HostOperationSupervisor(self.root / "host", self.execution,
+                                                            revoke=self.revoked.append)
+        self.ready()
+        try:
+            self.instance.start(self.operation, self.scope, self.fence, ["/usr/bin/true"], 60)
+            self.assertTrue(self.settle()["shutdownConfirmed"])
+        finally:
+            record = json.loads(self.journal().read_text())
+            if record["state"] in ("launching", "running", "stopping"):
+                self.instance.host.stop(record["unit"])
+
+
+if __name__ == "__main__":
+    unittest.main()
