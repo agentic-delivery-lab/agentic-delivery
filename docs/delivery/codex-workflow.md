@@ -740,11 +740,14 @@ checks effective namespaces, privileges, read-only runtime paths and writable
 attempt directories before executing the admitted binary. The host must
 provision a dedicated private Codex home, bound by the signed host record.
 It persists credential rotation across attempts and is never deleted by
-controller cleanup. The controller retains the
+controller cleanup. Nested namespaces remain available for the Codex tool
+sandbox. The controller retains the
 checkpoint and journal outside the service's writable view. Unknown issuance,
 launch or revocation remains held for reconciliation. The local systemd
 fixture uses a synthetic token and substitute revocation. Host provisioning,
 real token revocation and production execution remain unqualified and disabled.
+The optional native Codex fixture runs a sandboxed command without a model
+turn and checks workspace writes and denial of the separate auth file.
 
 Codex startup and protocol failures publish only allowlisted error codes, HTTP
 status codes, and fixed diagnostic hints. For example, a recognized workspace

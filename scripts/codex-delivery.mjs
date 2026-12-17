@@ -2,7 +2,7 @@ import { loadStrategyContext, assertSourceIssueIdentity, requireSameStrategyCont
 import { resolveValidationProfile, validationProfileReference, matchesValidationProfile, materializeValidationCommand, requireValidationProfileInputs } from './lib/validation-profile.mjs';
 // agentic-primitive: {"id":"codex-delivery-controller","kind":"state-machine","enforcement":"deterministic","adrs":["ADR-0009","ADR-0012","ADR-0015","ADR-0018","ADR-0023","ADR-0024"],"domains":["agentic-delivery-governance","agentic-delivery-control-plane"]}
 import { execFile } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, unlink, writeFile, lstat } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -499,6 +499,13 @@ export async function deliver(env = process.env, dependencies = {}) {
     throw new Error('Origin repository ID does not match the authenticated event repository.');
   }
   const stateRoot = path.resolve(env.CODEX_DELIVERY_STATE_DIR || path.join(env.RUNNER_WORKSPACE, '..', '.codex-delivery'));
+  if (dependencies.operationRuntime?.hostExecution) {
+    const root = dependencies.operationRuntime.executionRoot;
+    if (typeof root !== 'string' || (stateRoot !== root && !stateRoot.startsWith(root + path.sep))
+      || await realpath(root) !== root || await realpath(stateRoot) !== stateRoot) {
+      throw Object.assign(new Error('The supervised state directory requires canonical host provisioning.'), { code: 'OPERATION_ADMISSION_HOLD' });
+    }
+  }
   const issueRoot = path.join(stateRoot, originRepositoryId, issue);
   const stateFile = path.join(issueRoot, 'state.json');
   let executionAdmitted = false;
@@ -519,7 +526,15 @@ export async function deliver(env = process.env, dependencies = {}) {
     else terminalRecorded = true;
   };
 
+  if (dependencies.operationRuntime?.hostExecution) {
+    const repositoryRoot = path.join(stateRoot, originRepositoryId);
+    await mkdir(repositoryRoot, { recursive: true, mode: 0o700 });
+    if (await realpath(repositoryRoot) !== repositoryRoot) throw Object.assign(
+      new Error('The supervised repository state directory is redirected.'), { code: 'OPERATION_ADMISSION_HOLD' });
+  }
   await mkdir(issueRoot, { recursive: true, mode: 0o700 });
+  if (dependencies.operationRuntime?.hostExecution && await realpath(issueRoot) !== issueRoot) throw Object.assign(
+    new Error('The supervised issue state directory is redirected.'), { code: 'OPERATION_ADMISSION_HOLD' });
   const workspace = path.join(issueRoot, 'workspace');
   const codexHome = dependencies.operationRuntime?.codexHome ?? path.join(issueRoot, 'codex-home');
   const authBridge = path.join(codexHome, 'auth.json');
@@ -980,7 +995,7 @@ export async function deliver(env = process.env, dependencies = {}) {
       }
     }
     await rm(runHome, { recursive: true, force: true }).catch(() => {});
-    await unlink(authBridge).catch(() => {});
+    if (!hostExecution) await unlink(authBridge).catch(() => {});
     const gitEnv = (token) => {
       const { GH_TOKEN: _ghToken, GITHUB_TOKEN: _githubToken, PUBLISH_TOKEN: _publishToken,
         OPENAI_API_KEY: _openAiKey, CODEX_DELIVERY_APP_PRIVATE_KEY: _privateKey, ...safeEnv } = env;

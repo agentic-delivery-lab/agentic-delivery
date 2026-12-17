@@ -144,7 +144,7 @@ class SystemdHost:
                 "--property=ProtectHome=tmpfs",
                 "--property=PrivateDevices=yes",
                 "--property=TemporaryFileSystem=" + " ".join(private_roots),
-                "--property=RestrictNamespaces=yes", "--property=PrivateTmp=yes",
+                "--property=PrivateTmp=yes",
                 "--property=BindPaths=" + " ".join(writable_paths),
                 "--property=BindReadOnlyPaths=" + " ".join([*read_only_paths, *public]),
                 "--property=ReadWritePaths=" + " ".join(writable_paths),
@@ -385,7 +385,8 @@ class HostOperationSupervisor:
 
     def _stopped(self, record):
         observed = self.host.observe(record["unit"])
-        if observed.get("Id") != record["unit"] or observed.get("ActiveState") != "inactive" or observed.get("SubState") != "dead":
+        if (observed.get("Id") != record["unit"] or
+                (observed.get("ActiveState"), observed.get("SubState")) not in (("inactive", "dead"), ("failed", "failed"))):
             return False
         if observed.get("LoadState") != "not-found" and (
                 observed.get("Description") != "Agentic delivery " + record["nonce"]
