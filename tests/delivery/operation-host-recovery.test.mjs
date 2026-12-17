@@ -25,7 +25,7 @@ test('host binding includes every admitted identity and the exact previous fence
   }
 });
 
-test('renewed ownership requires exact host evidence after execution-root loss', async () => {
+test('renewed ownership requires exact host evidence after execution-root loss', { skip: process.platform !== 'linux' }, async () => {
   const scratch = await mkdtemp(path.join(os.tmpdir(), 'adl-host-recovery-test-'));
   try {
     const hostRoot = path.join(scratch, 'host'), executionRoot = path.join(scratch, 'execution');
