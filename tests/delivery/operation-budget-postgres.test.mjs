@@ -75,6 +75,9 @@ test('real PostgreSQL protected actions require the live owner and cannot be rep
     assert.equal((await store.claimExecutionOwnership(scope,fence)).allowed,true);
     assert.equal((await store.reserveProtectedAction(scope,'protected-github-write',key('before'),key('payload'),fence)).allowed,false);
     assert.equal((await store.startActiveTime(scope,key('segment'),fence)).allowed,true);
+    await assert.rejects(store.initialize(scope,{model:0,validation:0,controller:0,activeTimeMs:0},fence,
+      {requireNew:true}),/readmission/);
+    assert.ok((await store.remainingActiveTime(scope,fence)).remainingMs > 0);
     assert.equal((await store.reserveProtectedAction({...scope,repositoryId:'102'},'protected-github-write',key('wrong'),key('payload'),fence)).allowed,false);
     assert.equal((await store.reserveProtectedAction(scope,'protected-github-write',key('wrong-fence'),key('payload'),
       {...fence,leaseToken:'729:2',workflowRunAttempt:2})).allowed,false);

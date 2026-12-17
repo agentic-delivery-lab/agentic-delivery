@@ -142,7 +142,7 @@ export class OperationBudgetStore {
       unsettled,
     };
   }
-  async initialize(scope, consumed, fence) {
+  async initialize(scope, consumed, fence, { requireNew = false } = {}) {
     const values = inputs(scope,fence);
     // activeTimeMs must be a trusted settled checkpoint value. Recovery never
     // turns missing history into zero.
@@ -155,7 +155,7 @@ export class OperationBudgetStore {
       SELECT $1::uuid,$2::bigint,$3::integer,$4,$5,$6,$7,$12::integer,$13::integer,$14::integer,$15::bigint
       WHERE EXISTS (SELECT 1 FROM public.webhook_controller_receipts AS r WHERE ${fenceMatch})
       ON CONFLICT (origin_repository_id,source_issue_number) DO UPDATE SET operation_id = b.operation_id
-      WHERE ${scopeMatch} AND ${columns.slice(0,-1).map((column,index) => `b.${column} >= $${12+index}::integer`).join(' AND ')}
+      WHERE ${requireNew ? 'FALSE AND ' : ''}${scopeMatch} AND ${columns.slice(0,-1).map((column,index) => `b.${column} >= $${12+index}::integer`).join(' AND ')}
         AND b.active_time_spent_ms IS NOT NULL AND b.active_time_spent_ms >= $15::bigint
       RETURNING b.*`, [...values,...Object.keys(resources).map((key) => consumed[key]),consumed.activeTimeMs]);
     if (rows.length !== 1) throw hold('Operation budget identity, lease or consumption requires readmission.');

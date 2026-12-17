@@ -112,7 +112,7 @@ function apiError(message, errors = []) {
 }
 
 export function githubGraphqlApi({ token, fetchImpl = fetch, requestTimeoutMs = () => 30_000 } = {}) {
-  return async (query, variables) => {
+  return async (query, variables, { signal } = {}) => {
     const timeoutMs = requestTimeoutMs();
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('GitHub GraphQL request timeout is exhausted or invalid.');
     const response = await fetchImpl(GRAPHQL_ENDPOINT, {
@@ -124,7 +124,8 @@ export function githubGraphqlApi({ token, fetchImpl = fetch, requestTimeoutMs = 
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ query, variables }),
-      signal: AbortSignal.timeout(Math.min(30_000, timeoutMs)),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(Math.min(30_000, timeoutMs))])
+        : AbortSignal.timeout(Math.min(30_000, timeoutMs)),
     });
     let payload;
     try { payload = await response.json(); } catch { payload = null; }

@@ -27,6 +27,12 @@ const implementations = [
   'scripts/lib/operation-active-time.mjs',
   'scripts/lib/operation-budget-store.mjs',
   'scripts/lib/operation-protected-action.mjs',
+  'scripts/lib/operation-controller-session.mjs',
+  'scripts/lib/operation-host-recovery.mjs',
+  'scripts/lib/host_operation_supervisor.py',
+  'scripts/lib/strategy-context.mjs',
+  'scripts/lib/validation-profile.mjs',
+  'scripts/lib/issue-field-api.mjs',
   'api/github/migrations/0009-operation-resource-budgets.sql',
   'api/github/migrations/0011-operation-active-time.sql',
   'api/github/migrations/0012-operation-execution-owner.sql',
@@ -35,7 +41,7 @@ const implementations = [
 ].map((file) => ({ file, sha256: createHash('sha256').update(readFileSync(path.join(sourceRoot, file))).digest('hex') }));
 const reference = Object.freeze({
   id: 'factory-initial-operation-budget',
-  version: '1.0.0-proposed.6',
+  version: '1.0.0-proposed.7',
   sha256: createHash('sha256').update(JSON.stringify({ status: 'proposed', limits: INITIAL_OPERATION_LIMITS, implementations })).digest('hex'),
 });
 
