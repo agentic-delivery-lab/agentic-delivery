@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { hostRecoveryScope, recoverHostExecution } from '../../scripts/lib/operation-host-recovery.mjs';
+import { confirmHostExecutionShutdown, hostRecoveryScope, recoverHostExecution } from '../../scripts/lib/operation-host-recovery.mjs';
 
 const scope = { operationId: '23b63a5f-54e7-437e-9168-a3bc32eac911', repositoryId: '101', issue: 105,
   controllerCommit: 'a'.repeat(40), policySha256: 'b'.repeat(64), contextSha256: 'c'.repeat(64), runtimeSha256: 'd'.repeat(64) };
@@ -41,6 +41,10 @@ h.prepare(sys.argv[4],sys.argv[5],sys.argv[6])
 h.record_token(sys.argv[4],sys.argv[5],sys.argv[6],'ghs_'+'a'*36)
 h.settle(sys.argv[4],sys.argv[5],sys.argv[6])
 `, modulePath, hostRoot, executionRoot, scope.operationId, binding, old.leaseToken]);
+    assert.deepEqual(await confirmHostExecutionShutdown({ scope, fence: old, hostRoot, executionRoot }), {
+      scope, fence: old, shutdownConfirmed: true, tokenRevocationConfirmed: true,
+    });
+    await assert.rejects(confirmHostExecutionShutdown({ scope, fence: renewed, hostRoot, executionRoot }), /evidence/);
     await rm(executionRoot, { recursive: true });
     const calls = [];
     const store = {

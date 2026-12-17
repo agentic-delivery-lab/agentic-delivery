@@ -700,7 +700,7 @@ operation UUID, native repository ID, proposal-policy fingerprint, controller,
 model-turn and validation consumption, and the active-time reservation at the
 publication checkpoint. Tool consumption remains explicitly `null` as unknown
 telemetry; it must not be presented as zero or a configured tool ceiling. The
-proposal-policy version is now `1.0.0-proposed.10`. Saved operations with an
+proposal-policy version is now `1.0.0-proposed.11`. Saved operations with an
 older fingerprint require readmission without resetting spent allowance. The
 policy status remains proposed. The checkpoint does not claim final shutdown, settled total
 time, merge acceptance or milestone completion. Historical version-1 evidence
@@ -920,3 +920,43 @@ This command does not enroll the Actions runner or replace its operation
 admission hold. Runner integration, profile installation and end-to-end
 qualification remain separate acceptance work under Architecture #7 and
 Control Plane #105.
+
+## Host-owned runtime approval
+
+The source-only host adapter verifies two independent Ed25519 signatures. The
+owner signs the exact runtime manifest, its complete immutable root list and
+expiry. The host signs the exact operation, receipt fence, actor, recovery mode,
+journal and execution roots, isolation and immutability confirmations, and the owner-approval digest.
+The host must independently establish isolation and immutable backing storage
+without writable aliases before signing. Read-only bind mounts alone cannot
+prove that their backing files are immutable. Neither a
+manifest digest nor a repository variable grants admission.
+
+The Linux controller reads `owner.pub`, `host.pub`, `runtime.json` and
+`operation.json` from the fixed
+`/etc/agentic-delivery/runtime-authority` directory. The host operator must
+provision distinct public keys and signed records on root-owned read-only
+mounts. Each record is a JSON object with base64 `payload` and `signature`
+fields. The payload is the exact UTF-8 output of JavaScript JSON serialization.
+The host must mount the full approved runtime and configuration closure
+read-only, including nested mounts. The controller must run without root,
+effective, permitted, inheritable or ambient capabilities or privilege
+escalation. The manifest must include the resolved Python, systemctl and
+systemd-run executables. The owner-approved closure also covers their
+libraries, systemd configuration and other runtime dependencies. The trusted
+host must verify the controller and its bootstrap before starting it.
+
+The source-only adapter can be constructed after obtaining the durable store,
+exact scope and receipt fence. No production entry calls it. Before connecting
+it to delivery, the trusted host must journal token issuance and launch every
+execution inside the supervised unit. The ordinary CLI does not do this. The
+trusted controller must run outside the supervised execution unit. Shutdown confirmation uses the existing host
+journal to stop the exact unit and revoke its recorded token. Uncertain
+shutdown or revocation holds the operation. Recovery transfers only the
+previous owner under a renewed fence after host confirmation. A missing
+execution checkpoint still requires operator reconciliation.
+
+This source adapter does not provision keys, mounts, signed records, a
+supervised launcher or production storage. The Actions admission hold remains
+in force until the actual host and queued execution path are separately
+qualified and authorized.
