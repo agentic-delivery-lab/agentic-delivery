@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { currentOperationPolicyReference } from '../../scripts/lib/operation-budget-policy.mjs';
-import { operationRuntimeDigest, verifyOperationRuntime } from '../../scripts/lib/operation-runtime-admission.mjs';
+import { codexCodeModeHostPath, operationRuntimeDigest, verifyOperationRuntime } from '../../scripts/lib/operation-runtime-admission.mjs';
 import { fixtureRuntimeAdmission } from '../helpers/operation-runtime.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -22,6 +22,9 @@ async function fixture(t) {
   const binary = path.join(await realpath(root), process.platform === 'win32' ? 'codex.exe' : 'codex');
   await writeFile(binary, 'fixture executable', { mode: 0o700 });
   runtime.manifest.codexExecutable = { path: binary, sha256: digest('fixture executable') };
+  const helper = codexCodeModeHostPath(binary);
+  await writeFile(helper, 'fixture helper', { mode: 0o700 });
+  runtime.manifest.runtimeFiles = [{ path: helper, sha256: digest('fixture helper') }];
   const bind = () => { scope.runtimeSha256 = operationRuntimeDigest(runtime.manifest); };
   bind();
   return { runtime, bind, binary, verify: () => verifyOperationRuntime({ runtime, controllerCommit,
@@ -40,6 +43,20 @@ test('admission binds the exact host proof, runtime files, actor and operation s
   }
   runtime.verifyHostAdmission = undefined;
   await assert.rejects(verify(), { code: 'OPERATION_ADMISSION_HOLD' });
+});
+
+test('admission requires the pinned executable Codex code-mode host', async t => {
+  const { runtime, bind, binary, verify } = await fixture(t);
+  const helper = codexCodeModeHostPath(binary);
+  runtime.manifest.runtimeFiles = [];
+  bind();
+  await assert.rejects(verify(), { code: 'OPERATION_ADMISSION_HOLD' });
+  runtime.manifest.runtimeFiles = [{ path: helper, sha256: digest('fixture helper') }];
+  bind();
+  if (process.platform !== 'win32') {
+    await chmod(helper, 0o600);
+    await assert.rejects(verify(), { code: 'OPERATION_ADMISSION_HOLD' });
+  }
 });
 
 test('admission rejects changed, redirected and unbound runtime inputs', async t => {
