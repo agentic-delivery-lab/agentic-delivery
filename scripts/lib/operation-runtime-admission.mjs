@@ -17,6 +17,10 @@ export function operationRuntimeDigest(manifest) {
   return createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
 }
 
+export function codexCodeModeHostPath(executable) {
+  return path.join(path.dirname(executable), process.platform === 'win32' ? 'codex-code-mode-host.exe' : 'codex-code-mode-host');
+}
+
 async function verifyFile(file) {
   if (!exact(file, ['path', 'sha256']) || !path.isAbsolute(file.path ?? '') || !hex(file.sha256, 64)) throw hold();
   if (await realpath(file.path) !== file.path) throw hold();
@@ -56,6 +60,8 @@ export async function verifyOperationRuntime({ runtime, controllerCommit, profil
       || proof.actor !== actor || proof.runtimeSha256 !== scope.runtimeSha256
       || proof.approved !== true || proof.immutable !== true) throw hold();
     if (await realpath(process.execPath) !== manifest.nodeExecutable?.path) throw hold();
+    const codeModeHost = codexCodeModeHostPath(manifest.codexExecutable.path);
+    if (!manifest.runtimeFiles.some(file => file?.path === codeModeHost)) throw hold();
     const verified = new Set();
     for (const file of [manifest.codexExecutable, manifest.nodeExecutable, ...manifest.runtimeFiles]) {
       const key = JSON.stringify(file);
@@ -65,6 +71,7 @@ export async function verifyOperationRuntime({ runtime, controllerCommit, profil
       if (path.extname(manifest.codexExecutable.path).toLowerCase() !== '.exe') throw hold();
     } else {
       await access(manifest.codexExecutable.path, constants.X_OK);
+      await access(codeModeHost, constants.X_OK);
     }
     // The executable path is used directly, avoiding a later PATH lookup.
     return manifest.codexExecutable.path;

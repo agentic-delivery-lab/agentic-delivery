@@ -20,7 +20,7 @@ import { appConfiguration, githubAppTokenPermissions, GithubAppTokenProvider } f
 import { bodyDigest, unwrapRepositoryDispatchClientPayload } from './lib/agent-invocation.mjs';
 import { bindIssueMetadataConfig, githubGraphqlApi, readIssueControlPlane, setIssueFields, setIssueType, validateOrganizationIssueFields, SET_ISSUE_FIELDS_MUTATION, UPDATE_ISSUE_TYPE_MUTATION } from './lib/issue-field-api.mjs';
 import { DurableOperationSession } from './lib/operation-controller-session.mjs';
-import { verifyOperationRuntime } from './lib/operation-runtime-admission.mjs';
+import { codexCodeModeHostPath, verifyOperationRuntime } from './lib/operation-runtime-admission.mjs';
 import { issueMetadata, issueFieldMutation, validateFieldMutation } from './lib/issue-metadata.mjs';
 import { patternById, selectOrchestration } from './lib/orchestration-policy.mjs';
 import { createActiveTimeAllowance, remainingActiveTime, reserveActiveTime, settleActiveTime, validateActiveTimeAllowance } from './lib/operation-active-time.mjs';
@@ -1311,7 +1311,9 @@ export async function deliver(env = process.env, dependencies = {}) {
       client = createClient({ ...(admittedCodexCommand ? { command: admittedCodexCommand } : {}),
         ...(hostExecution ? { spawnServer: (command, args, options) => hostExecution.spawn(command, args, options,
           requireActiveTime(), [workspace, codexHome, runHome, runTools]) } : {}),
-        cwd: controllerRoot, env: codexEnvironment, readableFiles:[controllerRoot], runtime:runTools, approvedMcpServers });
+        cwd: controllerRoot, env: codexEnvironment,
+        readableFiles:[controllerRoot, ...(hostExecution ? [codexCodeModeHostPath(admittedCodexCommand)] : [])],
+        runtime:runTools, approvedMcpServers });
       const executeTool = client.exec.bind(client);
       client.exec = async (command, cwd, timeout = 600_000, profile) => {
         const remainingMs = requireActiveTime();
