@@ -609,13 +609,6 @@ test('host proof and durable ledger recover a lost execution root under a renewe
     assert.equal((await store.reserve(scope, 'model', key('host-old-turn'), oldFence)).allowed, true);
     await databaseQuery("UPDATE public.webhook_controller_receipts SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE replay_key=$1", [oldFence.replayKey]);
     await insertReceipt(newFence);
-    await rm(executionRoot, { recursive: true });
-    const recovery = { store, scope: identity, fence: newFence, hostRoot, executionRoot };
-    // Missing host evidence must never transfer the live account owner.
-    await assert.rejects(recoverHostExecution(recovery), /evidence/);
-    const heldOwner = await store.observeExecutionOwnerForRecovery(identity, newFence);
-    assert.deepEqual(heldOwner.fence, oldFence);
-    assert.equal(heldOwner.activeTimeRequestKey, key('host-old-segment'));
     const binding = hostRecoveryScope(scope, oldFence);
     const supervisor = fileURLToPath(new URL('../../scripts/lib/host_operation_supervisor.py', import.meta.url));
     // Seed a settled host journal with a local revocation substitute. No GitHub
@@ -629,6 +622,14 @@ h.prepare(sys.argv[4],sys.argv[5],sys.argv[6])
 h.record_token(sys.argv[4],sys.argv[5],sys.argv[6],'ghs_'+'a'*36)
 h.settle(sys.argv[4],sys.argv[5],sys.argv[6])
 `, supervisor, hostRoot, executionRoot, operationId, binding, oldFence.leaseToken]);
+    // The host journal must predate and survive loss of the execution root.
+    await rm(executionRoot, { recursive: true });
+    const recovery = { store, scope: identity, fence: newFence, hostRoot, executionRoot };
+    // Missing host evidence must never transfer the live account owner.
+    await assert.rejects(recoverHostExecution({ ...recovery, hostRoot: path.join(scratch, 'missing-host') }), /evidence/);
+    const heldOwner = await store.observeExecutionOwnerForRecovery(identity, newFence);
+    assert.deepEqual(heldOwner.fence, oldFence);
+    assert.equal(heldOwner.activeTimeRequestKey, key('host-old-segment'));
     assert.equal((await recoverHostExecution(recovery)).allowed, true);
     const recovered = await store.recoverBudgetIdentity(identity, newFence);
     assert.equal(recovered.scope.operationId, operationId);
