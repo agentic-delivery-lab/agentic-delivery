@@ -77,6 +77,10 @@ role or capability authority. Its version and digest identify the proposed
 commands; approved source provenance, read-only mounts and runtime admission
 remain separate checks under ADR-0009 and ADR-0018.
 
+`Runtime admission` independently confirms that the exact host runtime,
+configuration and isolation are approved for the operation. The runtime
+fingerprint alone does not grant permission.
+
 Participant compatibility with the delivery evidence contract is declared as
 SemVer in release and participant metadata. The integer `schemaVersion` inside
 each current delivery evidence record identifies its record format major; it
