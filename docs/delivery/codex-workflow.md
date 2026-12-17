@@ -700,12 +700,25 @@ operation UUID, native repository ID, proposal-policy fingerprint, controller,
 model-turn and validation consumption, and the active-time reservation at the
 publication checkpoint. Tool consumption remains explicitly `null` as unknown
 telemetry; it must not be presented as zero or a configured tool ceiling. The
-proposal-policy version is now `1.0.0-proposed.6`. Saved operations with an
+proposal-policy version is now `1.0.0-proposed.8`. Saved operations with an
 older fingerprint require readmission without resetting spent allowance. The
 policy status remains proposed. The checkpoint does not claim final shutdown, settled total
 time, merge acceptance or milestone completion. Historical version-1 evidence
 remains readable for older state. State 5 cannot omit its operation record,
 and state 6 cannot omit its approved-context provenance. Marker and payload versions must agree.
+
+The source-only durable controller adapter accepts an independently admitted
+scope and receipt fence from a trusted host caller. It reserves model turns,
+validation attempts, GitHub mutations and Git pushes against the durable
+ledger. It checks the selected context and validation profile before protected
+work. New operations cannot adopt an existing ledger row. Recovery requires
+the exact previous host evidence and a renewed fence. Settlement and owner
+release require confirmed shutdown and credential revocation.
+
+The CLI does not construct this host admission. Actions delivery remains
+held before execution. The isolated controller fixture uses a substitute store
+and shutdown proof. It does not establish a deployed runtime, live credential
+revocation, or approval of the new proposal fingerprint.
 
 Codex startup and protocol failures publish only allowlisted error codes, HTTP
 status codes, and fixed diagnostic hints. For example, a recognized workspace

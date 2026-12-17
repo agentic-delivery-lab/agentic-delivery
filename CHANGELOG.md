@@ -11,6 +11,10 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Connect the delivery controller to the durable operation budget through an
+  independently admitted host adapter. The Actions runtime remains held until
+  separately authorized and qualified.
+
 - Add isolated Linux host recovery journaling and exact-fence evidence transfer
   for the proposed operation budget. Runtime admission remains held.
 

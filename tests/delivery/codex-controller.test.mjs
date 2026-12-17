@@ -1,13 +1,13 @@
 import { resolveValidationProfile, validationProfileReference } from '../../scripts/lib/validation-profile.mjs';
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, readFile, writeFile, mkdir, rm, access, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { deliver, invocationSourceRoute } from '../../scripts/codex-delivery.mjs';
+import { deliver, invocationSourceRoute, ensureChildIssueLinked, prepareTransitionAction, isObservedPendingTransition } from '../../scripts/codex-delivery.mjs';
 import { validatePullRequestBody } from '../../scripts/validate-pull-request-body.mjs';
 import { ACTIVE_TIME_LIMIT_MS, createActiveTimeAllowance, reserveActiveTime } from '../../scripts/lib/operation-active-time.mjs';
 import { currentOperationPolicyReference } from '../../scripts/lib/operation-budget-policy.mjs';
@@ -17,6 +17,56 @@ const exec = promisify(execFile);
 const plan = {status:'ready', kind:'requirements', summary:'Add the requested file.', plan:'Add result.txt and verify it.', tasks:['Add result.txt.'], questions:[], changeType:'feat', title:'feat: ✨ add requested file'};
 const SESSION_ID = '019fb023-24b8-7881-9119-509f078b610e';
 const REPLACEMENT_SESSION_ID = '019fb023-24b8-7881-9119-509f078b611f';
+
+test('lifecycle action identities survive retries and distinguish later visits', async () => {
+  const state = {};
+  const save = async () => {};
+  const ready = {lifecycleStage:'execution', readiness:'ready'};
+  const working = {lifecycleStage:'execution', readiness:'working'};
+  const first = await prepareTransitionAction({state, target:'in-progress', metadata:ready, save});
+  assert.equal(await prepareTransitionAction({state, target:'in-progress', metadata:ready, save}), first);
+  await assert.rejects(prepareTransitionAction({state, target:'needs-info', metadata:ready, save}), /unconfirmed/);
+  await prepareTransitionAction({state, target:'needs-info', metadata:working, save});
+  const second = await prepareTransitionAction({state, target:'in-progress',
+    metadata:{lifecycleStage:'execution',readiness:'needs-info'}, save});
+  assert.notEqual(second, first);
+  const coordinating = {};
+  await prepareTransitionAction({state:coordinating, target:'coordinating', metadata:ready, save});
+  const observed = {lifecycleStage:'acceptance',readiness:'waiting'};
+  assert.equal(isObservedPendingTransition(coordinating, 'coordinating', observed), true);
+  assert.equal(isObservedPendingTransition(coordinating, 'requirements', observed), false);
+  assert.equal(isObservedPendingTransition(coordinating, 'coordinating', {...observed,readiness:'ready'}), false);
+});
+
+test('child linkage resumes after creation or a lost link response without duplicating writes', async () => {
+  const child = {id: 42, number: 12};
+  const linked = [];
+  let writes = 0;
+  const publishApi = async (route, method, body, actionId) => {
+    if (!method) return linked;
+    assert.equal(method, 'POST');
+    assert.equal(actionId, 'child-link:stable');
+    assert.equal(body.sub_issue_id, child.id);
+    writes++;
+    linked.push(child);
+    throw new Error('Response lost');
+  };
+  await assert.rejects(ensureChildIssueLinked({publishApi, parent: 7, child, actionId:'child-link:stable'}), /Response lost/);
+  await ensureChildIssueLinked({publishApi, parent: 7, child, actionId:'child-link:stable'});
+  assert.equal(writes, 1);
+});
+
+test('child linkage holds when readback is unavailable or a write is unconfirmed', async () => {
+  const child = {id: 42, number: 12};
+  let writes = 0;
+  const publishApi = async (route, method) => {
+    if (method) { writes++; return {}; }
+    return [];
+  };
+  await assert.rejects(ensureChildIssueLinked({publishApi, parent: 7, child, actionId:'child-link:stable'}), /unconfirmed/);
+  assert.equal(writes, 1);
+  await assert.rejects(ensureChildIssueLinked({publishApi:async () => null, parent:7, child, actionId:'child-link:stable'}), /unavailable/);
+});
 
 test('uses the global GitHub issue-comment route for conversation comments', () => {
   assert.equal(invocationSourceRoute({ sourceKind: 'issue_comment', sourceId: '7', pullRequestNumber: '44' }), '/issues/comments/7');
@@ -1831,4 +1881,83 @@ test('unadmitted Actions resume preserves readable identity, counters and checkp
     assert.equal(receipt.failureClass, 'policy');
     assert.equal(receipt.stopReason, 'policy-readmission');
   }
+});
+
+test('isolated controller reserves durable work and protected writes before executing', async (t) => {
+  const f = await fixture(t);
+  const controllerCommit = (await exec('git', ['-C', path.resolve(import.meta.dirname, '../..'), 'rev-parse', 'HEAD'])).stdout.trim();
+  const context = contextFixture({ repository: 'fixture/repo', repositoryId: 101, issueNumber: 7, issueNodeId: 'I_7' });
+  const scope = { operationId: randomUUID(), repositoryId: '101', issue: 7, controllerCommit,
+    policySha256: currentOperationPolicyReference().sha256, contextSha256: context.sha256, runtimeSha256: 'd'.repeat(64) };
+  const fence = { replayKey: 'fixture:1', leaseToken: '1:1', workflowRunId: '1', workflowRunAttempt: 1 };
+  const row = { model_turns: 0, validation_attempts: 0, controller_attempts: 0, active_time_spent_ms: 0 };
+  const events = [], actions = new Set();
+  const store = {
+    async initialize(s, consumed, owner, options) {
+      assert.deepEqual(s, scope); assert.deepEqual(owner, fence); assert.equal(options.requireNew, true);
+      events.push('initialize'); return row;
+    },
+    async recoverBudgetIdentity() { throw new Error('Unexpected recovery'); },
+    async claimExecutionOwnership() { events.push('claim'); return { allowed: true }; },
+    async startActiveTime() { events.push('start'); row.controller_attempts++; return { allowed: true, consumption: { ...row } }; },
+    async remainingActiveTime() { return { remainingMs: ACTIVE_TIME_LIMIT_MS, receiptRemainingMs: 300000 }; },
+    async reserve(s, kind, key, owner) {
+      assert.deepEqual(s, scope); assert.deepEqual(owner, fence);
+      events.push(kind); row[kind === 'model' ? 'model_turns' : 'validation_attempts']++;
+      return { allowed: true, consumption: { ...row } };
+    },
+    async reserveProtectedAction(s, kind, key, digest, owner) {
+      assert.deepEqual(s, scope); assert.deepEqual(owner, fence);
+      assert.match(digest, /^[0-9a-f]{64}$/); assert.equal(actions.has(key), false);
+      actions.add(key); events.push(kind); return { allowed: true };
+    },
+    async settleActiveTime() { events.push('settle'); return { ...row, active_time_spent_ms: 100 }; },
+    async releaseExecutionOwnership() { events.push('release'); return { released: true }; },
+  };
+  f.dependencies.operationRuntime = { store, scope, fence, profileReference: await f.validationProfileReference(), mode: 'new',
+    async confirmShutdown() {
+      events.push('host-proof');
+      return { scope, fence, shutdownConfirmed: true, tokenRevocationConfirmed: true };
+    } };
+  await f.run();
+  assert.equal(f.calls.prs.length, 1);
+  assert.equal(row.model_turns, 2);
+  assert.ok(row.validation_attempts >= 1);
+  assert.ok(events.includes('protected-github-write'));
+  assert.ok(events.includes('protected-git-push'));
+  assert.deepEqual(events.slice(-3), ['host-proof', 'settle', 'release']);
+  const state = await f.state();
+  assert.equal(state.status, 'ready');
+  assert.equal(state.operationId, scope.operationId);
+  assert.equal(state.activeTime.spentMs, 100);
+  assert.equal(state.modelTurnCount, row.model_turns);
+});
+
+test('lost local root recovers durable identity without inventing a checkpoint or starting work', async (t) => {
+  const f = await fixture(t);
+  const controllerCommit = (await exec('git', ['-C', path.resolve(import.meta.dirname, '../..'), 'rev-parse', 'HEAD'])).stdout.trim();
+  const scope = { operationId: null, repositoryId: '101', issue: 7, controllerCommit,
+    policySha256: currentOperationPolicyReference().sha256, contextSha256: 'b'.repeat(64), runtimeSha256: 'c'.repeat(64) };
+  const operationId = randomUUID();
+  const fence = { replayKey: 'fixture:2', leaseToken: '2:1', workflowRunId: '2', workflowRunAttempt: 1 };
+  let reads = 0;
+  const unexpected = async () => assert.fail('Lost checkpoint must not authorize work');
+  const store = { initialize: unexpected, claimExecutionOwnership: unexpected, startActiveTime: unexpected,
+    remainingActiveTime: unexpected, reserve: unexpected, reserveProtectedAction: unexpected,
+    settleActiveTime: unexpected, releaseExecutionOwnership: unexpected,
+    async recoverBudgetIdentity(identity, owner) {
+      reads++; assert.equal(Object.hasOwn(identity, 'operationId'), false); assert.deepEqual(owner, fence);
+      return { scope: { ...identity, operationId }, consumption: { model: 3, validation: 1, controller: 2, activeTimeMs: 200 }, unsettled: true };
+    } };
+  const receipts = [];
+  f.dependencies.writeOperationReceipt = async (_root, receipt) => { receipts.push(receipt); };
+  f.dependencies.operationRuntime = { store, scope, fence, profileReference: await f.validationProfileReference(), mode: 'recover',
+    confirmShutdown: unexpected };
+  const result = await f.run();
+  assert.equal(result.status, 'paused'); assert.equal(reads, 1);
+  assert.equal(f.calls.clients, 0); assert.equal(f.calls.comments.length, 0); assert.equal(f.calls.prs.length, 0);
+  assert.equal(receipts[0].operationId, operationId);
+  assert.equal(receipts[0].consumption.modelTurns, 3);
+  assert.equal(receipts[0].activeTime, null);
+  await assert.rejects(readFile(path.join(f.issueRoot, 'state.json')), { code: 'ENOENT' });
 });

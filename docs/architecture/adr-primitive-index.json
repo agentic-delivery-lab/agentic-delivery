@@ -136,6 +136,7 @@
         "codex-cli-updater-review-classifier",
         "codex-delivery-controller",
         "codex-delivery-workflow-guide",
+        "durable-operation-controller-session",
         "github-native-issue-type",
         "operation-active-time-allowance",
         "operation-attempt-receipts",
@@ -314,6 +315,7 @@
         "curated-changelog",
         "delivery-participant-policy-resolver",
         "delivery-state-domain-language",
+        "durable-operation-controller-session",
         "evaluation-finding-router",
         "evaluation-finding-router-cli",
         "event-catalog",
@@ -497,6 +499,7 @@
         "curated-changelog",
         "delivery-participant-policy-resolver",
         "delivery-state-domain-language",
+        "durable-operation-controller-session",
         "evaluation-finding-router",
         "evaluation-finding-router-cli",
         "event-catalog",
@@ -582,6 +585,7 @@
         "curated-changelog",
         "delivery-state-domain-language",
         "domain-language-validator",
+        "durable-operation-controller-session",
         "event-catalog",
         "event-catalog-validator",
         "github-native-issue-type",
@@ -922,6 +926,21 @@
         "ADR-0003"
       ],
       "domains": [
+        "agentic-delivery-governance"
+      ]
+    },
+    {
+      "id": "durable-operation-controller-session",
+      "path": "scripts/lib/operation-controller-session.mjs",
+      "location": "scripts/lib/operation-controller-session.mjs",
+      "kind": "validator",
+      "enforcement": "deterministic",
+      "adrs": [
+        "ADR-0009",
+        "ADR-0018"
+      ],
+      "domains": [
+        "agentic-delivery-control-plane",
         "agentic-delivery-governance"
       ]
     },

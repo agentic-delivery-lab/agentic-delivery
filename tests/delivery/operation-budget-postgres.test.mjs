@@ -10,6 +10,8 @@ import { OperationBudgetStore } from '../../scripts/lib/operation-budget-store.m
 import { runReservedProtectedAction } from '../../scripts/lib/operation-protected-action.mjs';
 import { hostRecoveryScope, recoverHostExecution } from '../../scripts/lib/operation-host-recovery.mjs';
 import { NeonReplayStore } from '../../scripts/lib/neon-replay-store.mjs';
+import { DurableOperationSession } from '../../scripts/lib/operation-controller-session.mjs';
+import { currentOperationPolicyReference } from '../../scripts/lib/operation-budget-policy.mjs';
 
 const socket = process.env.AGENTIC_OPERATION_BUDGET_TEST_SOCKET;
 const databaseUrl = process.env.AGENTIC_OPERATION_BUDGET_TEST_DATABASE_URL;
@@ -75,6 +77,9 @@ test('real PostgreSQL protected actions require the live owner and cannot be rep
     assert.equal((await store.claimExecutionOwnership(scope,fence)).allowed,true);
     assert.equal((await store.reserveProtectedAction(scope,'protected-github-write',key('before'),key('payload'),fence)).allowed,false);
     assert.equal((await store.startActiveTime(scope,key('segment'),fence)).allowed,true);
+    await assert.rejects(store.initialize(scope,{model:0,validation:0,controller:0,activeTimeMs:0},fence,
+      {requireNew:true}),/readmission/);
+    assert.ok((await store.remainingActiveTime(scope,fence)).remainingMs > 0);
     assert.equal((await store.reserveProtectedAction({...scope,repositoryId:'102'},'protected-github-write',key('wrong'),key('payload'),fence)).allowed,false);
     assert.equal((await store.reserveProtectedAction(scope,'protected-github-write',key('wrong-fence'),key('payload'),
       {...fence,leaseToken:'729:2',workflowRunAttempt:2})).allowed,false);
@@ -96,6 +101,8 @@ test('real PostgreSQL protected actions require the live owner and cannot be rep
     await store.settleActiveTime(scope,fence,{shutdownConfirmed:true});
     assert.equal((await store.reserveProtectedAction(scope,'protected-git-push',key('after'),key('payload'),fence)).allowed,false);
     await store.releaseExecutionOwnership(scope,fence,{shutdownConfirmed:true,tokenRevocationConfirmed:true});
+    await databaseQuery('UPDATE public.delivery_operation_budgets SET controller_attempts=8 WHERE operation_id=$1::uuid', [scope.operationId]);
+    assert.equal((await store.claimExecutionOwnership(scope,fence)).allowed,false);
   } finally {
     await databaseQuery('DELETE FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid',[scope.operationId]);
     await databaseQuery('DELETE FROM public.delivery_operation_reservations WHERE operation_id=$1::uuid',[scope.operationId]);
@@ -583,7 +590,7 @@ test('host proof and durable ledger recover a lost execution root under a renewe
   const hostRoot = path.join(scratch, 'host');
   const executionRoot = path.join(scratch, 'execution');
   const scope = { operationId: randomUUID(), repositoryId: '101', issue: 7299,
-    controllerCommit: 'a'.repeat(40), policySha256: 'b'.repeat(64),
+    controllerCommit: 'a'.repeat(40), policySha256: currentOperationPolicyReference().sha256,
     contextSha256: 'c'.repeat(64), runtimeSha256: 'd'.repeat(64) };
   const { operationId, ...identity } = scope;
   const oldFence = { replayKey: 'host-old:' + randomUUID(), leaseToken: '729:1',
@@ -642,6 +649,34 @@ h.settle(sys.argv[4],sys.argv[5],sys.argv[6])
     assert.equal((await store.reserve(scope, 'model', key('host-old-turn'), newFence)).allowed, false);
     await store.settleActiveTime(scope, newFence, { shutdownConfirmed: true });
     await store.releaseExecutionOwnership(scope, newFence, { shutdownConfirmed: true, tokenRevocationConfirmed: true });
+
+    // An exhausted interrupted owner still needs exact host cleanup, without
+    // admitting another controller attempt.
+    assert.equal((await store.claimExecutionOwnership(scope, newFence)).allowed, true);
+    assert.equal((await store.startActiveTime(scope, key('exhausted-segment'), newFence)).allowed, true);
+    await databaseQuery('UPDATE public.delivery_operation_budgets SET controller_attempts=8 WHERE operation_id=$1::uuid', [operationId]);
+    const newBinding = hostRecoveryScope(scope, newFence);
+    execFileSync('/usr/bin/python3', ['-I', '-B', '-c', `
+import importlib.util,sys
+s=importlib.util.spec_from_file_location('supervisor',sys.argv[1])
+m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+h=m.HostOperationSupervisor(sys.argv[2],sys.argv[3],revoke=lambda token: None)
+h.prepare(sys.argv[4],sys.argv[5],sys.argv[6])
+h.record_token(sys.argv[4],sys.argv[5],sys.argv[6],'ghs_'+'a'*36)
+h.settle(sys.argv[4],sys.argv[5],sys.argv[6])
+`, supervisor, hostRoot, executionRoot, operationId, newBinding, newFence.leaseToken]);
+    await databaseQuery("UPDATE public.webhook_controller_receipts SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE replay_key=$1", [newFence.replayKey]);
+    const finalFence = { replayKey:'host-final:' + randomUUID(), leaseToken:'731:1', workflowRunId:'731', workflowRunAttempt:1 };
+    await insertReceipt(finalFence);
+    try {
+      const session = new DurableOperationSession({store, scope, fence:finalFence, mode:'recover', hostRoot, executionRoot,
+        profileReference:{id:'fixture'}, confirmShutdown:async () => ({scope, fence:finalFence, shutdownConfirmed:true, tokenRevocationConfirmed:true})});
+      await assert.rejects(session.start(), /reconciliation/);
+      assert.equal(session.admissionReleased, true);
+      assert.equal((await store.recoverBudgetIdentity(identity, finalFence)).consumption.controller, 8);
+    } finally {
+      await databaseQuery('DELETE FROM public.webhook_controller_receipts WHERE replay_key=$1', [finalFence.replayKey]);
+    }
   } finally {
     await databaseQuery('DELETE FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid', [operationId]);
     await databaseQuery('DELETE FROM public.delivery_operation_reservations WHERE operation_id=$1::uuid', [operationId]);
