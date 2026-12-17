@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -45,11 +47,14 @@ class FakeHost:
 
 class HostOperationSupervisorTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=Path.home() if os.environ.get("ADL_TEST_SYSTEMD") == "1" else None)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.execution = self.root / "execution"
         self.execution.mkdir()
+        (self.execution / "workspace").mkdir()
+        self.codex_home = self.root / "codex-home"
+        self.codex_home.mkdir(mode=0o700)
         self.host = FakeHost()
         self.revoked = []
         self.instance = supervisor.HostOperationSupervisor(self.root / "host", self.execution,
@@ -96,6 +101,93 @@ class HostOperationSupervisorTest(unittest.TestCase):
             self.instance.prepare(str(uuid.uuid4()), self.scope, "124:1")
         self.assertEqual(self.revoked, [])
 
+    def test_attached_launch_requires_recorded_token_and_exact_fence(self):
+        self.instance.prepare(self.operation, self.scope, self.fence)
+        with self.assertRaises(supervisor.SupervisorHold):
+            self.instance.launch_attached(self.operation, self.scope, self.fence,
+                                          ["/usr/bin/cat"], 60, str(self.execution), {"CODEX_HOME": str(self.codex_home)},
+                                          ["/usr/bin/cat"], [str(self.execution / "workspace"), str(self.codex_home)], str(self.codex_home))
+        self.instance.record_token(self.operation, self.scope, self.fence, self.token)
+        with self.assertRaises(supervisor.SupervisorHold):
+            self.instance.launch_attached(self.operation, "b" * 64, self.fence,
+                                          ["/usr/bin/cat"], 60, str(self.execution), {"CODEX_HOME": str(self.codex_home)},
+                                          ["/usr/bin/cat"], [str(self.execution / "workspace"), str(self.codex_home)], str(self.codex_home))
+        self.assertEqual(json.loads(self.journal().read_text())["state"], "ready")
+
+    def test_attached_launch_rejects_broad_or_aliased_mounts(self):
+        self.ready()
+        environment = {"CODEX_HOME": str(self.codex_home)}
+        for writable in ([str(self.execution), str(self.codex_home)],
+                         [str(self.execution / "workspace" / ".."), str(self.codex_home)],
+                         [str(self.root), str(self.codex_home)]):
+            with self.assertRaises(supervisor.SupervisorHold):
+                self.instance.launch_attached(self.operation, self.scope, self.fence, ["/usr/bin/cat"], 60,
+                                              str(self.execution), environment, ["/usr/bin/cat"], writable,
+                                              str(self.codex_home))
+        self.assertEqual(json.loads(self.journal().read_text())["state"], "ready")
+
+    @unittest.skipUnless(os.environ.get("ADL_TEST_SYSTEMD") == "1", "requires a local systemd user manager")
+    def test_attached_systemd_protocol_and_settlement(self):
+        script = """
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location('supervisor', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+host = module.HostOperationSupervisor(sys.argv[2], sys.argv[3], revoke=lambda token: None)
+binding = (sys.argv[4], 'a' * 64, '123:1')
+host.prepare(*binding)
+host.record_token(*binding, 'ghs_' + 'a' * 36)
+result = host.launch_attached(*binding, ['/usr/bin/cat'], 30, sys.argv[3], {'CODEX_HOME': sys.argv[5]},
+                              ['/usr/bin/cat', str(module.__file__ and __import__('pathlib').Path(module.__file__).parent)],
+                              [str(__import__('pathlib').Path(sys.argv[3]) / 'workspace'), sys.argv[5]], sys.argv[5])
+assert result == 0
+assert host.settle(*binding)['tokenRevocationConfirmed']
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", script, str(MODULE),
+                                 str(self.root / "attached-host"), str(self.execution), self.operation, str(self.codex_home)],
+                                input=b'{"id":1}\n', capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(result.stdout, b'{"id":1}\n')
+
+    @unittest.skipUnless(os.environ.get("ADL_TEST_SYSTEMD") == "1" and os.environ.get("ADL_TEST_CODEX"),
+                         "requires a local systemd user manager and Codex binary")
+    def test_codex_inner_sandbox_without_model(self):
+        codex = Path(os.environ["ADL_TEST_CODEX"]).resolve()
+        workspace = self.execution / "workspace"
+        secret = self.codex_home / "auth.json"
+        secret.write_text("fixture-only")
+        script = """
+import importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('supervisor', sys.argv[1])
+module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+host = module.HostOperationSupervisor(sys.argv[2], sys.argv[3], revoke=lambda token: None)
+binding = (sys.argv[4], 'a' * 64, '123:1')
+host.prepare(*binding)
+host.record_token(*binding, 'ghs_' + 'a' * 36)
+workspace = str(Path(sys.argv[3]) / 'workspace')
+home = sys.argv[5]
+codex = sys.argv[6]
+permissions = ('permissions={"delivery-edit"={extends=":read-only",filesystem={":root"="deny",":minimal"="read",'
+               + json.dumps(codex) + '="read",":workspace_roots"={"."="write",".git"="read",".codex"="read"}},'
+               + 'network={enabled=true,domains={"registry.npmjs.org"="deny"},allow_local_binding=false,allow_upstream_proxy=false}}}')
+try:
+    result = host.launch_attached(*binding,
+        [codex, 'sandbox', '-C', workspace, '-P', 'delivery-edit', '-c', permissions, '--',
+         '/usr/bin/sh', '-c', 'test ! -r "$1" && printf sandbox-ok > probe', 'sh', sys.argv[7]],
+        30, workspace, {'PATH': '/usr/bin:/bin', 'HOME': workspace, 'CODEX_HOME': home, 'LANG': 'C.UTF-8'},
+        [str(Path(sys.argv[1]).parent), str(Path(codex).parents[1])], [workspace, home], home)
+    assert result == 0, result
+finally:
+    assert host.settle(*binding)['tokenRevocationConfirmed']
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", script, str(MODULE),
+                                 str(self.root / "codex-host"), str(self.execution), self.operation,
+                                 str(self.codex_home), str(codex), str(secret)],
+                                input=b"", capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual((workspace / "probe").read_text(), "sandbox-ok")
+
     def test_lost_start_response_recovers_exact_unit(self):
         self.ready()
         self.host.fail_start = True
@@ -130,6 +222,19 @@ class HostOperationSupervisorTest(unittest.TestCase):
             self.settle()
         self.assertEqual(self.revoked, [])
         self.host.empty = True
+        self.assertTrue(self.settle()["tokenRevocationConfirmed"])
+
+    def test_failed_unit_requires_exact_identity_and_empty_group(self):
+        self.ready()
+        self.start()
+        unit = next(iter(self.host.units.values()))
+        unit.update(ActiveState="failed", SubState="failed", LoadState="loaded")
+        self.host.group_empty = lambda group: False
+        with self.assertRaises(supervisor.SupervisorHold):
+            self.settle()
+        self.assertEqual(self.revoked, [])
+        self.host.units[unit["Id"]] = unit
+        self.host.group_empty = lambda group: True
         self.assertTrue(self.settle()["tokenRevocationConfirmed"])
 
     def test_lost_revocation_response_retains_secret_and_owner(self):

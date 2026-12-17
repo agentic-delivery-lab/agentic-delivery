@@ -4,6 +4,39 @@ import { test } from 'node:test';
 
 import { githubAppTokenPermissions, GithubAppTokenProvider } from '../../scripts/lib/github-app.mjs';
 
+test('supervised issuance records even a malformed response before validation and never mints twice', async () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const events = [];
+  const provider = new GithubAppTokenProvider({
+    repository: 'owner/repo', appId: '123', privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    installationId: '456',
+    onIssuedToken: async token => { events.push(['record', token]); },
+    fetchImpl: async (url, options) => {
+      events.push([options.method]);
+      return new Response(JSON.stringify({ token: 'ghs_' + 'a'.repeat(36), expires_at: 'invalid' }), { status: 201 });
+    },
+  });
+  await assert.rejects(provider.token({ repositoryIds: ['123'] }), /valid installation token and expiry/);
+  await assert.rejects(provider.token({ repositoryIds: ['123'] }), /already consumed/);
+  assert.deepEqual(events, [['POST'], ['record', 'ghs_' + 'a'.repeat(36)]]);
+});
+
+test('a failed token journal cannot cause another supervised issuance', async () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  let requests = 0;
+  const provider = new GithubAppTokenProvider({
+    repository: 'owner/repo', appId: '123', privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    installationId: '456', onIssuedToken: async () => { throw new Error('journal unavailable'); },
+    fetchImpl: async () => {
+      requests++;
+      return new Response(JSON.stringify({ token: 'ghs_' + 'b'.repeat(36), expires_at: '2099-01-01T00:00:00Z' }), { status: 201 });
+    },
+  });
+  await assert.rejects(provider.token({ repositoryIds: ['123'] }), /journal unavailable/);
+  await assert.rejects(provider.token({ repositoryIds: ['123'] }), /already consumed/);
+  assert.equal(requests, 1);
+});
+
 test('GitHub App provider mints scoped installation tokens and refreshes near expiry', async () => {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   let requests = 0;

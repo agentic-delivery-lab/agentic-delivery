@@ -23,6 +23,7 @@ const sourceRoot = path.resolve(import.meta.dirname, '../..');
 const implementations = [
   'scripts/codex-delivery.mjs',
   'scripts/lib/codex-client.mjs',
+  'scripts/lib/github-app.mjs',
   'scripts/lib/codex-loop.mjs',
   'scripts/lib/operation-active-time.mjs',
   'scripts/lib/operation-budget-store.mjs',
@@ -30,12 +31,14 @@ const implementations = [
   'scripts/lib/operation-controller-session.mjs',
   'scripts/lib/operation-host-recovery.mjs',
   'scripts/lib/host_operation_supervisor.py',
+  'scripts/lib/host_operation_sandbox.py',
   'scripts/lib/strategy-context.mjs',
   'scripts/lib/validation-profile.mjs',
   'scripts/lib/issue-field-api.mjs',
   'scripts/lib/operation-receipt.mjs',
   'scripts/lib/operation-runtime-admission.mjs',
   'scripts/lib/operation-host-admission.mjs',
+  'scripts/lib/operation-host-execution.mjs',
   'docs/architecture/operation-attempt-receipt.schema.json',
   'docs/architecture/delivery-evidence.schema.json',
   'api/github/migrations/0009-operation-resource-budgets.sql',
@@ -46,7 +49,7 @@ const implementations = [
 ].map((file) => ({ file, sha256: createHash('sha256').update(readFileSync(path.join(sourceRoot, file))).digest('hex') }));
 const reference = Object.freeze({
   id: 'factory-initial-operation-budget',
-  version: '1.0.0-proposed.11',
+  version: '1.0.0-proposed.12',
   sha256: createHash('sha256').update(JSON.stringify({ status: 'proposed', limits: INITIAL_OPERATION_LIMITS, implementations })).digest('hex'),
 });
 

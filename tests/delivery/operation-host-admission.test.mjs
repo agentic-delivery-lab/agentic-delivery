@@ -15,7 +15,7 @@ function signed(document, key) {
 }
 function fixture() {
   const owner = keys(), host = keys(), now = 1000;
-  const requiredHelpers = ['/runtime/python', '/runtime/systemctl', '/runtime/systemd-run'];
+  const requiredHelpers = ['/runtime/python', '/runtime/systemctl', '/runtime/systemd-run', '/runtime/env'];
   const manifest = { codexExecutable: { path: '/runtime/codex' }, nodeExecutable: { path: '/runtime/node' },
     runtimeFiles: [{ path: '/runtime/controller' }, ...requiredHelpers.map(path => ({ path, sha256: 'a'.repeat(64) }))] };
   const scope = { operationId: 'fixture', runtimeSha256: operationRuntimeDigest(manifest) };
@@ -23,7 +23,7 @@ function fixture() {
   const approval = { schemaVersion: 1, manifest, immutableRoots: ['/'], closureComplete: true, expiresAt: 2000 };
   const attestation = { schemaVersion: 1, scope, fence, actor, runtimeSha256: scope.runtimeSha256,
     ownerApprovalSha256: hash(JSON.stringify(approval)), mode: 'recover', hostRoot: '/host/journal',
-    executionRoot: '/work/execution', isolationVerified: true, immutableVerified: true, expiresAt: 2000 };
+    executionRoot: '/work/execution', codexHome: '/private/codex', isolationVerified: true, immutableVerified: true, expiresAt: 2000 };
   const request = () => ({ ownerEnvelope: signed(approval, owner.privateKey), hostEnvelope: signed(attestation, host.privateKey),
     ownerKey: owner.publicKey, hostKey: host.publicKey, scope, fence, actor, manifest, now, requiredHelpers,
     immutableRootsVerified: () => true });
@@ -53,6 +53,11 @@ test('tampering, expired host records and overlapping recovery roots fail closed
   f.attestation.isolationVerified = false;
   assert.throws(() => verifySignedHostAdmission(f.request()), { code: 'OPERATION_ADMISSION_HOLD' });
   f.attestation.isolationVerified = true;
+  f.attestation.codexHome = '/host/journal/codex';
+  assert.throws(() => verifySignedHostAdmission(f.request()), { code: 'OPERATION_ADMISSION_HOLD' });
+  f.attestation.codexHome = '/work/execution/codex';
+  assert.throws(() => verifySignedHostAdmission(f.request()), { code: 'OPERATION_ADMISSION_HOLD' });
+  f.attestation.codexHome = '/private/codex';
   f.attestation.immutableVerified = false;
   assert.throws(() => verifySignedHostAdmission(f.request()), { code: 'OPERATION_ADMISSION_HOLD' });
   f.attestation.immutableVerified = true;
