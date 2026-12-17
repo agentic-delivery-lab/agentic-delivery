@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { mkdtemp, readFile, writeFile, mkdir, rm, access, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { deliver, invocationSourceRoute, ensureChildIssueLinked } from '../../scripts/codex-delivery.mjs';
+import { deliver, invocationSourceRoute, ensureChildIssueLinked, prepareTransitionAction, isObservedPendingTransition } from '../../scripts/codex-delivery.mjs';
 import { validatePullRequestBody } from '../../scripts/validate-pull-request-body.mjs';
 import { ACTIVE_TIME_LIMIT_MS, createActiveTimeAllowance, reserveActiveTime } from '../../scripts/lib/operation-active-time.mjs';
 import { currentOperationPolicyReference } from '../../scripts/lib/operation-budget-policy.mjs';
@@ -17,6 +17,26 @@ const exec = promisify(execFile);
 const plan = {status:'ready', kind:'requirements', summary:'Add the requested file.', plan:'Add result.txt and verify it.', tasks:['Add result.txt.'], questions:[], changeType:'feat', title:'feat: ✨ add requested file'};
 const SESSION_ID = '019fb023-24b8-7881-9119-509f078b610e';
 const REPLACEMENT_SESSION_ID = '019fb023-24b8-7881-9119-509f078b611f';
+
+test('lifecycle action identities survive retries and distinguish later visits', async () => {
+  const state = {};
+  const save = async () => {};
+  const ready = {lifecycleStage:'execution', readiness:'ready'};
+  const working = {lifecycleStage:'execution', readiness:'working'};
+  const first = await prepareTransitionAction({state, target:'in-progress', metadata:ready, save});
+  assert.equal(await prepareTransitionAction({state, target:'in-progress', metadata:ready, save}), first);
+  await assert.rejects(prepareTransitionAction({state, target:'needs-info', metadata:ready, save}), /unconfirmed/);
+  await prepareTransitionAction({state, target:'needs-info', metadata:working, save});
+  const second = await prepareTransitionAction({state, target:'in-progress',
+    metadata:{lifecycleStage:'execution',readiness:'needs-info'}, save});
+  assert.notEqual(second, first);
+  const coordinating = {};
+  await prepareTransitionAction({state:coordinating, target:'coordinating', metadata:ready, save});
+  const observed = {lifecycleStage:'acceptance',readiness:'waiting'};
+  assert.equal(isObservedPendingTransition(coordinating, 'coordinating', observed), true);
+  assert.equal(isObservedPendingTransition(coordinating, 'requirements', observed), false);
+  assert.equal(isObservedPendingTransition(coordinating, 'coordinating', {...observed,readiness:'ready'}), false);
+});
 
 test('child linkage resumes after creation or a lost link response without duplicating writes', async () => {
   const child = {id: 42, number: 12};

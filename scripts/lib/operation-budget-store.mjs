@@ -220,6 +220,7 @@ export class OperationBudgetStore {
       SELECT b.operation_id
       FROM public.delivery_operation_budgets AS b
       WHERE ${scopeMatch} AND b.active_time_spent_ms IS NOT NULL
+        AND b.controller_attempts < ${resources.controller.limit}
         AND b.active_time_spent_ms < ${ACTIVE_TIME_LIMIT_MS} AND b.active_time_started_at IS NULL
         AND EXISTS (SELECT 1 FROM public.webhook_controller_receipts AS r WHERE ${fenceMatch})
       FOR UPDATE

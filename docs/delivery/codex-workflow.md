@@ -700,7 +700,7 @@ operation UUID, native repository ID, proposal-policy fingerprint, controller,
 model-turn and validation consumption, and the active-time reservation at the
 publication checkpoint. Tool consumption remains explicitly `null` as unknown
 telemetry; it must not be presented as zero or a configured tool ceiling. The
-proposal-policy version is now `1.0.0-proposed.7`. Saved operations with an
+proposal-policy version is now `1.0.0-proposed.8`. Saved operations with an
 older fingerprint require readmission without resetting spent allowance. The
 policy status remains proposed. The checkpoint does not claim final shutdown, settled total
 time, merge acceptance or milestone completion. Historical version-1 evidence

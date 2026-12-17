@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { currentOperationPolicyReference } from './operation-budget-policy.mjs';
+import { currentOperationPolicyReference, INITIAL_OPERATION_LIMITS } from './operation-budget-policy.mjs';
 import { recoverHostExecution } from './operation-host-recovery.mjs';
 import { runReservedProtectedAction } from './operation-protected-action.mjs';
 
@@ -88,12 +88,28 @@ export class DurableOperationSession {
     } else {
       const recovered = await store.recoverBudgetIdentity(identity, fence);
       requireTrue(recovered.scope.operationId === operationId);
+      // Recovery must settle the previous owner even when no new work remains.
+      // A normal resume has no previous owner to reconcile.
+      if (this.mode === 'resume') requireTrue(Number.isSafeInteger(recovered.consumption?.controller)
+        && recovered.consumption.controller < INITIAL_OPERATION_LIMITS.controllerAttempts
+        && Number.isSafeInteger(recovered.consumption.activeTimeMs)
+        && recovered.consumption.activeTimeMs < INITIAL_OPERATION_LIMITS.activeTimeMs);
     }
     const ownership = this.mode === 'recover'
       ? await recoverHostExecution({ store, scope: identity, fence, hostRoot: this.hostRoot, executionRoot: this.executionRoot })
       : await store.claimExecutionOwnership(scope, fence);
     requireTrue(ownership?.allowed === true);
     const started = await store.startActiveTime(scope, hash(randomUUID()), fence);
+    if (started?.allowed === false) {
+      // A confirmed denial can follow a concurrent budget change or recovery
+      // settlement. Release only with exact host proof and an empty segment.
+      await this.requireShutdownProof();
+      const released = await store.releaseExecutionOwnership(scope, fence, {
+        shutdownConfirmed: true, tokenRevocationConfirmed: true,
+      });
+      requireTrue(released?.released === true);
+      this.admissionReleased = true;
+    }
     requireTrue(started?.allowed === true);
     // An uncertain start retains ownership and must be reconciled by the host.
     this.started = true;
@@ -128,13 +144,17 @@ export class DurableOperationSession {
       actionId, kind, target, payload, signal }, execute);
   }
 
-  async finish({ shutdownConfirmed, tokenRevocationConfirmed }) {
-    requireTrue(this.started && shutdownConfirmed === true && tokenRevocationConfirmed === true);
+  async requireShutdownProof() {
     // The trusted host must attest the exact operation and fence after stopping
     // all owned processes and revoking attempt-issued credentials.
     const proof = await this.confirmShutdown({ scope: this.scope, fence: this.fence });
     requireTrue(isDeepStrictEqual(proof?.scope, this.scope) && isDeepStrictEqual(proof?.fence, this.fence)
       && proof.shutdownConfirmed === true && proof.tokenRevocationConfirmed === true);
+  }
+
+  async finish({ shutdownConfirmed, tokenRevocationConfirmed }) {
+    requireTrue(this.started && shutdownConfirmed === true && tokenRevocationConfirmed === true);
+    await this.requireShutdownProof();
     const settled = await this.store.settleActiveTime(this.scope, this.fence, { shutdownConfirmed: true });
     const released = await this.store.releaseExecutionOwnership(this.scope, this.fence, {
       shutdownConfirmed: true, tokenRevocationConfirmed: true,

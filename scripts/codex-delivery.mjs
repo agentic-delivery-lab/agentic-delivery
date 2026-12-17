@@ -70,6 +70,39 @@ export async function ensureChildIssueLinked({ publishApi, parent, child, action
   if (!(await isLinked())) throw new Error(`Link for child #${child.number} to parent #${parent} is unconfirmed.`);
 }
 
+// Persist an occurrence before its write. A later visit to the same stage
+// receives a different identity once the earlier transition was observed.
+export function isObservedPendingTransition(state, target, metadata) {
+  const pending = state.pendingTransition;
+  if (!pending || pending.target !== target || !Object.hasOwn(STAGE_TARGETS, target)
+    || !SESSION_ID_PATTERN.test(pending.id ?? '')) return false;
+  const expected = stageTarget(target);
+  return (!expected.stage || metadata.lifecycleStage === expected.stage)
+    && (!expected.readiness || metadata.readiness === expected.readiness);
+}
+
+export async function prepareTransitionAction({ state, target, metadata, save, needed = true }) {
+  const pending = state.pendingTransition;
+  if (pending) {
+    if (!Object.hasOwn(STAGE_TARGETS, pending.target) || !SESSION_ID_PATTERN.test(pending.id ?? '')) {
+      throw Object.assign(new Error('The saved lifecycle transition requires reconciliation.'), { code: 'OPERATION_BUDGET_HOLD' });
+    }
+    const expected = stageTarget(pending.target);
+    if ((!expected.stage || metadata.lifecycleStage === expected.stage)
+      && (!expected.readiness || metadata.readiness === expected.readiness)) {
+      delete state.pendingTransition;
+      await save();
+    } else if (pending.target !== target) {
+      throw Object.assign(new Error('The previous lifecycle transition is unconfirmed.'), { code: 'OPERATION_BUDGET_HOLD' });
+    }
+  }
+  if (!state.pendingTransition && needed) {
+    state.pendingTransition = { target, id: randomUUID() };
+    await save();
+  }
+  return state.pendingTransition ? 'transition:' + state.pendingTransition.id : undefined;
+}
+
 function stageTarget(target) {
   return STAGE_TARGETS[target] ?? { stage: target, readiness: undefined };
 }
@@ -724,7 +757,8 @@ export async function deliver(env = process.env, dependencies = {}) {
       materializeValidationCommand(command, validationInputs);
     }
     if (durableSession?.mode === 'recover') {
-      durableSession.validateController({ repositoryId: originRepositoryId, issue, controllerCommit, saved: stateWasSaved });
+      // The checkpoint identity is checked after reading it below.
+      durableSession.validateController({ repositoryId: originRepositoryId, issue, controllerCommit, saved: false });
       const recovered = await durableSession.recoverIdentity();
       if (!stateWasSaved) {
         // The ledger recovers identity and consumption, never an unknown
@@ -997,7 +1031,8 @@ export async function deliver(env = process.env, dependencies = {}) {
       const targetValue = stageTarget(target);
       const targetStage = targetValue.stage ?? currentMetadata.lifecycleStage;
       const allowedStages = allowedCurrentStates?.map((value) => stageTarget(value).stage);
-      if (allowedStages && !allowedStages.includes(currentMetadata.lifecycleStage)) {
+      if (allowedStages && !allowedStages.includes(currentMetadata.lifecycleStage)
+        && !(durableSession && isObservedPendingTransition(state, target, currentMetadata))) {
         throw new Error(`The source issue is at lifecycle stage ${currentMetadata.lifecycleStage ?? 'unknown'}; it cannot transition to ${target}.`);
       }
       const transition = validateTransition({
@@ -1024,11 +1059,14 @@ export async function deliver(env = process.env, dependencies = {}) {
         const mutation = validateFieldMutation({ config: lifecycleConfig, issueState: current.state, field, from: field === 'lifecycle_stage' ? currentMetadata.lifecycleStage : currentMetadata.readiness, to: value, workType: currentMetadata.workType, governance: currentMetadata.governance, actor: 'controller', dependencies: childDependencies });
         if (!mutation.allowed) throw new Error(`Issue field transition rejected: ${mutation.reasons.join(' ')}`);
       }
+      const transitionAction = durableSession && graphql && current.id
+        ? await prepareTransitionAction({ state, target, metadata: currentMetadata, save, needed: Object.keys(values).length > 0 })
+        : undefined;
       if (graphql && current.id && Object.keys(values).length) {
         await beginActiveTime();
         requireActiveTime();
         await requireBoundSource();
-        await setIssueFields({ graphql: protectedGraphql('transition:' + issue + ':' + target), issueId: current.id, config: lifecycleConfig, values, actor: 'controller' });
+        await setIssueFields({ graphql: protectedGraphql(transitionAction), issueId: current.id, config: lifecycleConfig, values, actor: 'controller' });
       }
       if (graphql) {
         const observed = { ...await api(`/issues/${issue}`), ...(await readTrustedControlPlane()) };
@@ -1036,6 +1074,7 @@ export async function deliver(env = process.env, dependencies = {}) {
         if (observedMetadata.lifecycleStage !== targetStage || (targetValue.readiness && observedMetadata.readiness !== targetValue.readiness)) {
           throw new Error(`Lifecycle field transition to ${target} was not observed after the GitHub field update.`);
         }
+        if (durableSession && state.pendingTransition?.target === target) delete state.pendingTransition;
       }
       state.workState = { lifecycleStage: targetStage, readiness: targetValue.readiness ?? currentMetadata.readiness, observedAt: new Date().toISOString(), source: graphql ? 'github-issue-field' : 'runner-observation' };
       await save();
@@ -1904,7 +1943,7 @@ legacy owner-only rule in the base instruction file.`;
           // Release ownership only after shutdown, settlement, checkpoint
           // writes and credential revocation have all been confirmed.
           if (executionCleanupConfirmed && issuedTokenRevocationConfirmed
-            && (!durableSession?.admissionAttempted || durableFinished)) await unlink(lockFile);
+            && (!durableSession?.admissionAttempted || durableFinished || durableSession.admissionReleased)) await unlink(lockFile);
         }
       }
       if (!issuedTokenRevocationConfirmed) throw new Error('Attempt-issued token revocation could not be confirmed; operator reconciliation is required.');

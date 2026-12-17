@@ -13,7 +13,9 @@ function fixture(overrides = {}) {
   const events = [], reservations = new Set();
   const store = {
     async initialize(s, consumed, f, options) { events.push('initialize'); assert.equal(options.requireNew, true); return row; },
-    async recoverBudgetIdentity() { events.push('recover'); return { scope, consumption: {}, unsettled: false }; },
+    async recoverBudgetIdentity() { events.push('recover'); return { scope, consumption: {
+      model: row.model_turns, validation: row.validation_attempts, controller: row.controller_attempts, activeTimeMs: Number(row.active_time_spent_ms),
+    }, unsettled: false }; },
     async claimExecutionOwnership() { events.push('claim'); return { allowed: true }; },
     async startActiveTime() { events.push('start'); row.controller_attempts++; return { allowed: true, consumption: { ...row } }; },
     async remainingActiveTime() { return { remainingMs: 1800000, receiptRemainingMs: 300000 }; },
@@ -83,4 +85,23 @@ test('storage denial and uncertain deadlines prevent protected execution', async
     async () => assert.fail('denied action ran')), /reconciliation/);
   f.session.deadline = 0;
   await assert.rejects(f.session.reserve('model'), /reconciliation/);
+});
+
+test('exhausted resumes do not claim ownership and confirmed start denial releases only with proof', async () => {
+  const exhausted = fixture();
+  exhausted.row.controller_attempts = 8;
+  const resumed = new DurableOperationSession({ ...exhausted.options, mode: 'resume' });
+  await assert.rejects(resumed.start(), /reconciliation/);
+  assert.deepEqual(exhausted.events, ['recover']);
+
+  const denied = fixture();
+  denied.store.startActiveTime = async () => ({ allowed: false });
+  await assert.rejects(denied.session.start(), /reconciliation/);
+  assert.equal(denied.session.admissionReleased, true);
+  assert.deepEqual(denied.events.slice(-2), ['proof', 'release']);
+
+  const uncertain = fixture();
+  uncertain.store.startActiveTime = async () => { throw new Error('Storage uncertain'); };
+  await assert.rejects(uncertain.session.start(), /Storage uncertain/);
+  assert.equal(uncertain.events.includes('release'), false);
 });
