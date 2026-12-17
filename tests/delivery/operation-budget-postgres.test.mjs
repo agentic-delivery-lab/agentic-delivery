@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { readFile, readdir } from 'node:fs/promises';
+import { execFile, execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { OperationBudgetStore } from '../../scripts/lib/operation-budget-store.mjs';
 import { runReservedProtectedAction } from '../../scripts/lib/operation-protected-action.mjs';
+import { hostRecoveryScope, recoverHostExecution } from '../../scripts/lib/operation-host-recovery.mjs';
 import { NeonReplayStore } from '../../scripts/lib/neon-replay-store.mjs';
 
 const socket = process.env.AGENTIC_OPERATION_BUDGET_TEST_SOCKET;
@@ -570,3 +574,79 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
     await restarted.releaseExecutionOwnership(scope,nextFence,{shutdownConfirmed:true,tokenRevocationConfirmed:true});
   });
 }
+
+test('host proof and durable ledger recover a lost execution root under a renewed fence', {
+  skip: !enabled || process.platform !== 'linux',
+}, async () => {
+  await migrateBudgetFixture();
+  const scratch = await mkdtemp(path.join(tmpdir(), 'adl-ledger-host-recovery-'));
+  const hostRoot = path.join(scratch, 'host');
+  const executionRoot = path.join(scratch, 'execution');
+  const scope = { operationId: randomUUID(), repositoryId: '101', issue: 7299,
+    controllerCommit: 'a'.repeat(40), policySha256: 'b'.repeat(64),
+    contextSha256: 'c'.repeat(64), runtimeSha256: 'd'.repeat(64) };
+  const { operationId, ...identity } = scope;
+  const oldFence = { replayKey: 'host-old:' + randomUUID(), leaseToken: '729:1',
+    workflowRunId: '729', workflowRunAttempt: 1 };
+  const newFence = { replayKey: 'host-new:' + randomUUID(), leaseToken: '730:1',
+    workflowRunId: '730', workflowRunAttempt: 1 };
+  const store = new OperationBudgetStore({ client });
+  async function insertReceipt(fence) {
+    await databaseQuery(`INSERT INTO public.webhook_controller_receipts
+      (replay_key,status,lease_token,lease_expires_at,expires_at,origin_repository,origin_repository_id,
+       source_issue_number,controller_commit,workflow_run_id,workflow_run_attempt)
+      VALUES ($1,'running',$2,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '1 day',
+        'fixture/host-recovery',$3::bigint,$4::integer,$5,$6,$7::integer)`,
+    [fence.replayKey, fence.leaseToken, scope.repositoryId, scope.issue, scope.controllerCommit,
+      fence.workflowRunId, fence.workflowRunAttempt]);
+  }
+  try {
+    await mkdir(executionRoot);
+    await insertReceipt(oldFence);
+    await store.initialize(scope, { model: 0, validation: 0, controller: 0, activeTimeMs: 0 }, oldFence);
+    assert.equal((await store.claimExecutionOwnership(scope, oldFence)).allowed, true);
+    assert.equal((await store.startActiveTime(scope, key('host-old-segment'), oldFence)).allowed, true);
+    assert.equal((await store.reserve(scope, 'model', key('host-old-turn'), oldFence)).allowed, true);
+    await databaseQuery("UPDATE public.webhook_controller_receipts SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE replay_key=$1", [oldFence.replayKey]);
+    await insertReceipt(newFence);
+    const binding = hostRecoveryScope(scope, oldFence);
+    const supervisor = fileURLToPath(new URL('../../scripts/lib/host_operation_supervisor.py', import.meta.url));
+    // Seed a settled host journal with a local revocation substitute. No GitHub
+    // token is issued or revoked by this fixture.
+    execFileSync('/usr/bin/python3', ['-I', '-B', '-c', `
+import importlib.util,sys
+s=importlib.util.spec_from_file_location('supervisor',sys.argv[1])
+m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+h=m.HostOperationSupervisor(sys.argv[2],sys.argv[3],revoke=lambda token: None)
+h.prepare(sys.argv[4],sys.argv[5],sys.argv[6])
+h.record_token(sys.argv[4],sys.argv[5],sys.argv[6],'ghs_'+'a'*36)
+h.settle(sys.argv[4],sys.argv[5],sys.argv[6])
+`, supervisor, hostRoot, executionRoot, operationId, binding, oldFence.leaseToken]);
+    // The host journal must predate and survive loss of the execution root.
+    await rm(executionRoot, { recursive: true });
+    const recovery = { store, scope: identity, fence: newFence, hostRoot, executionRoot };
+    // Missing host evidence must never transfer the live account owner.
+    await assert.rejects(recoverHostExecution({ ...recovery, hostRoot: path.join(scratch, 'missing-host') }), /evidence/);
+    const heldOwner = await store.observeExecutionOwnerForRecovery(identity, newFence);
+    assert.deepEqual(heldOwner.fence, oldFence);
+    assert.equal(heldOwner.activeTimeRequestKey, key('host-old-segment'));
+    assert.equal((await recoverHostExecution(recovery)).allowed, true);
+    const recovered = await store.recoverBudgetIdentity(identity, newFence);
+    assert.equal(recovered.scope.operationId, operationId);
+    assert.equal(recovered.consumption.model, 1);
+    assert.ok(recovered.consumption.activeTimeMs > 0);
+    assert.equal(recovered.unsettled, false);
+    assert.equal((await store.startActiveTime(scope, key('host-stale-segment'), oldFence)).allowed, false);
+    assert.equal((await store.startActiveTime(scope, key('host-new-segment'), newFence)).allowed, true);
+    assert.equal((await store.reserve(scope, 'model', key('host-new-turn'), newFence)).allowed, true);
+    assert.equal((await store.reserve(scope, 'model', key('host-old-turn'), newFence)).allowed, false);
+    await store.settleActiveTime(scope, newFence, { shutdownConfirmed: true });
+    await store.releaseExecutionOwnership(scope, newFence, { shutdownConfirmed: true, tokenRevocationConfirmed: true });
+  } finally {
+    await databaseQuery('DELETE FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid', [operationId]);
+    await databaseQuery('DELETE FROM public.delivery_operation_reservations WHERE operation_id=$1::uuid', [operationId]);
+    await databaseQuery('DELETE FROM public.delivery_operation_budgets WHERE operation_id=$1::uuid', [operationId]);
+    await databaseQuery('DELETE FROM public.webhook_controller_receipts WHERE replay_key IN ($1,$2)', [oldFence.replayKey, newFence.replayKey]);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
