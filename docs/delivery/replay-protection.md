@@ -224,8 +224,9 @@ Keep the five-minute signed-envelope window and participant modes unchanged.
 
 The same reviewed-main operator workflow provides `reconciliation_followup`:
 
-- `cron_once` runs the shared reconciler with its source checked against the
-  reviewed production commit, using the existing App and database credentials. Only the
+- `cron_once` checks out the exact reviewed production commit and loads its
+  reconciler and store after checking the clean checkout and dependency lock.
+  It uses the existing App and database credentials. Only the
   owner can dispatch or rerun it. Each invocation permits at most one GitHub
   redelivery request and uses the normal durable cooldown and attempt limits.
   It does not reset receipts. The output contains aggregate readback only.

@@ -129,6 +129,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check out the reviewed production reconciler
+        if: inputs.reconciliation_followup == 'cron_once'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: 5385056ebbdd2e5bcde17f00a30ef40b61d17ec7
+          path: production-cron
+          persist-credentials: false
+
       - name: Set up pnpm and Node.js
         uses: pnpm/setup@84cb39b217b10273981911c288cd62326dc7c6d2 # v2
         with:

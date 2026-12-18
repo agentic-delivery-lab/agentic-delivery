@@ -1,5 +1,6 @@
 // agentic-primitive: {"id":"issue-60-bounded-reconciliation-recovery","kind":"script","enforcement":"deterministic","adrs":["ADR-0018"],"domains":["agentic-delivery-control-plane"]}
 import { createHash, randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,6 +137,7 @@ export async function inspectRecoverySummary(sql) {
 const EXHAUSTED_INSPECTION_LIMIT = 10;
 const RECOVERY_APP_ID = 5011055;
 const RECOVERY_ORGANIZATION_ID = 327861320;
+const PRODUCTION_CRON_COMMIT = '5385056ebbdd2e5bcde17f00a30ef40b61d17ec7';
 const MISMATCHED_ARCHIVE_POLICY = {
   snapshotSha256: 'ff79c53c5cbfd8147922361db743a0933a615bbba714e9149fde945b85eb4382',
   inspectionRunId: '49645495634',
@@ -358,11 +360,23 @@ export async function prepareOneReplay(sql, env, guid, fetchImpl, registryLoader
 
 export async function followUp({ env = process.env, mode, guid, archiveDigest, sql, store, fetchImpl = fetch } = {}) {
   validateRecoveryContext(env, mode);
+  let reconcile = reconcileWebhookDeliveries;
+  let Store = NeonReplayStore;
   if (mode === 'cron_once') {
     validateManualCronOwner(env);
-    const source = await readFile(new URL('../api/cron/reconcile-webhooks.mjs', import.meta.url));
-    const blob = createHash('sha1').update(`blob ${source.length}\0`).update(source).digest('hex');
-    if (blob !== 'eba741ad445065f0a68d7040b1ec05ccb080642a') throw new Error('The reviewed cron source changed.');
+    const root = fileURLToPath(new URL('../production-cron/', import.meta.url));
+    const git = (...args) => execFileSync('git', ['--no-replace-objects', '-C', root, ...args],
+      { encoding: 'utf8', timeout: 10000 }).trim();
+    if (git('rev-parse', 'HEAD') !== PRODUCTION_CRON_COMMIT || git('status', '--porcelain', '--untracked-files=all')) {
+      throw new Error('The reviewed production checkout changed.');
+    }
+    for (const file of ['package.json', 'pnpm-lock.yaml']) {
+      const current = await readFile(new URL(`../${file}`, import.meta.url));
+      const production = await readFile(new URL(`../production-cron/${file}`, import.meta.url));
+      if (!current.equals(production)) throw new Error('The production dependency lock changed.');
+    }
+    reconcile = (await import('../production-cron/api/cron/reconcile-webhooks.mjs')).reconcileWebhookDeliveries;
+    Store = (await import('../production-cron/scripts/lib/neon-replay-store.mjs')).NeonReplayStore;
     const jwt = createGithubAppJwt({ appId: env.CODEX_DELIVERY_APP_ID, privateKey: env.CODEX_DELIVERY_APP_PRIVATE_KEY });
     await verifyRecoveryInstallation(env, jwt, fetchImpl);
   }
@@ -381,7 +395,7 @@ export async function followUp({ env = process.env, mode, guid, archiveDigest, s
   if (before.archived !== '161' || !before.archive_guard_enabled) throw new Error('The archive recovery prerequisite is missing.');
   const safeFetch = boundedFetch({ fetchImpl });
   const targetId = mode === 'replay_one' ? await prepareOneReplay(client, env, guid, safeFetch) : null;
-  const replayStore = store ?? new NeonReplayStore({ client });
+  const replayStore = store ?? new Store({ client });
   const selectedStore = targetId ? new Proxy(replayStore, { get(target, property) {
     if (property === 'dueRedeliveryRequests') return async () => client`SELECT delivery_guid, github_delivery_id::text AS github_delivery_id, attempt_count
       FROM public.webhook_redelivery_requests WHERE delivery_guid = ${guid} AND github_delivery_id::text = ${targetId}
@@ -391,7 +405,7 @@ export async function followUp({ env = process.env, mode, guid, archiveDigest, s
   } }) : replayStore;
   const cronSecret = randomBytes(32).toString('hex');
   const output = { statusCode: null, setHeader() {}, end(value) { this.body = JSON.parse(value); } };
-  await reconcileWebhookDeliveries({ req: { method: 'GET', headers: { authorization: `Bearer ${cronSecret}` } },
+  await reconcile({ req: { method: 'GET', headers: { authorization: `Bearer ${cronSecret}` } },
     res: output, env: { ...env, CRON_SECRET: cronSecret }, store: selectedStore,
     fetchImpl: mode === 'cron_once' ? boundedCronFetch({ fetchImpl }) : boundedFetch({ fetchImpl, targetId }),
     redeliveryLimit: targetId || mode === 'cron_once' ? 1 : 0 });
