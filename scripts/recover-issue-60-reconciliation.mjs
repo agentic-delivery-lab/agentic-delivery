@@ -5,10 +5,8 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { neon } from '@neondatabase/serverless';
-import { reconcileWebhookDeliveries } from '../api/cron/reconcile-webhooks.mjs';
 import { createGithubAppJwt } from './lib/github-app.mjs';
 import { loadParticipantRegistry, participantForRepository } from './lib/participant-registry.mjs';
-import { NeonReplayStore } from './lib/neon-replay-store.mjs';
 import { MANIFEST_SHA256, verifyAbsentHistory } from './archive-issue-60-deliveries.mjs';
 
 export function validateRecoveryContext(env, mode) {
@@ -360,8 +358,8 @@ export async function prepareOneReplay(sql, env, guid, fetchImpl, registryLoader
 
 export async function followUp({ env = process.env, mode, guid, archiveDigest, sql, store, fetchImpl = fetch } = {}) {
   validateRecoveryContext(env, mode);
-  let reconcile = reconcileWebhookDeliveries;
-  let Store = NeonReplayStore;
+  let reconcile;
+  let Store;
   if (mode === 'cron_once') {
     validateManualCronOwner(env);
     const root = fileURLToPath(new URL('../production-cron/', import.meta.url));
@@ -379,6 +377,9 @@ export async function followUp({ env = process.env, mode, guid, archiveDigest, s
     Store = (await import('../production-cron/scripts/lib/neon-replay-store.mjs')).NeonReplayStore;
     const jwt = createGithubAppJwt({ appId: env.CODEX_DELIVERY_APP_ID, privateKey: env.CODEX_DELIVERY_APP_PRIVATE_KEY });
     await verifyRecoveryInstallation(env, jwt, fetchImpl);
+  } else {
+    reconcile = (await import('../api/cron/reconcile-webhooks.mjs')).reconcileWebhookDeliveries;
+    Store = (await import('./lib/neon-replay-store.mjs')).NeonReplayStore;
   }
   const databaseUrl = new URL(env.AGENTIC_DELIVERY_REPLAY_DATABASE_URL);
   databaseUrl.hostname = databaseUrl.hostname.replace('-pooler.', '.');
