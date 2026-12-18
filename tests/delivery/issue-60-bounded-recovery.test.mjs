@@ -3,7 +3,29 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { boundedFetch, followUp, inspectExhaustedDeliveries, inspectRecovery, inspectRecoverySummary, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
+import { boundedCronFetch, boundedFetch, followUp, inspectExhaustedDeliveries, inspectRecovery, inspectRecoverySummary, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateManualCronOwner, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
+
+test('manual cron requires the owner and bounds GitHub writes to one redelivery', async () => {
+  const owner = { GITHUB_ACTOR_ID: '14937399', GITHUB_ACTOR: 'sjefsharp',
+    GITHUB_TRIGGERING_ACTOR: 'sjefsharp', CODEX_DELIVERY_APP_ID: '5011055' };
+  assert.doesNotThrow(() => validateManualCronOwner(owner));
+  for (const key of Object.keys(owner)) {
+    assert.throws(() => validateManualCronOwner({ ...owner, [key]: 'other' }));
+  }
+  const calls = [];
+  const guarded = boundedCronFetch({ fetchImpl: async (url, options) => {
+    calls.push({ url, options }); return { ok: true };
+  } });
+  const history = 'https://api.github.com/app/hook/deliveries';
+  await guarded(history);
+  await guarded(history + '/123/attempts', { method: 'POST' });
+  await assert.rejects(guarded(history + '/124/attempts', { method: 'POST' }));
+  await assert.rejects(guarded('https://example.com/app/hook/deliveries'));
+  await assert.rejects(guarded(history + '/123', { method: 'POST' }));
+  await assert.rejects(guarded(history, { method: 'DELETE' }));
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(call => call.options.redirect === 'error'));
+});
 
 const guid = '12345678-1234-4234-8234-123456789012';
 const id = '3847041198202052608';

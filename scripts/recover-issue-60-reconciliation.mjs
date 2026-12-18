@@ -11,9 +11,34 @@ import { NeonReplayStore } from './lib/neon-replay-store.mjs';
 import { MANIFEST_SHA256, verifyAbsentHistory } from './archive-issue-60-deliveries.mjs';
 
 export function validateRecoveryContext(env, mode) {
-  if (!['inspect', 'inspect_summary', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one'].includes(mode)
+  if (!['inspect', 'inspect_summary', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one', 'cron_once'].includes(mode)
     || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_REPOSITORY_ID !== '1358455028'
     || env.CODEX_DELIVERY_APP_INSTALLATION_ID !== '163255060') throw new Error('Invalid recovery context.');
+}
+
+// This mode exercises the reconciler without resetting any receipt or selecting
+// a delivery for replay. Only the owner may invoke it, including on reruns.
+export function validateManualCronOwner(env) {
+  if (env.GITHUB_ACTOR_ID !== '14937399' || env.GITHUB_ACTOR !== 'sjefsharp'
+    || env.GITHUB_TRIGGERING_ACTOR !== 'sjefsharp'
+    || env.CODEX_DELIVERY_APP_ID !== '5011055') throw new Error('Invalid manual cron owner.');
+}
+
+export function boundedCronFetch({ fetchImpl = fetch } = {}) {
+  let posts = 0;
+  return async (url, options = {}) => {
+    const parsed = new URL(url);
+    const method = options.method ?? 'GET';
+    if (parsed.origin !== 'https://api.github.com' || parsed.username || parsed.password
+      || (method === 'GET' && parsed.pathname !== '/app/hook/deliveries')
+      || !['GET', 'POST'].includes(method)) throw new Error('Unexpected cron API endpoint.');
+    if (method === 'POST') {
+      if (!/^\/app\/hook\/deliveries\/[1-9][0-9]*\/attempts$/.test(parsed.pathname)
+        || parsed.search || posts !== 0) throw new Error('Manual cron exceeded its one-redelivery limit.');
+      posts += 1;
+    }
+    return fetchImpl(url, { ...options, redirect: 'error' });
+  };
 }
 
 export function validateCanaryDelivery(delivery, { guid, deliveryId, registry, centralRepositoryId, now = Date.now() }) {
@@ -333,6 +358,14 @@ export async function prepareOneReplay(sql, env, guid, fetchImpl, registryLoader
 
 export async function followUp({ env = process.env, mode, guid, archiveDigest, sql, store, fetchImpl = fetch } = {}) {
   validateRecoveryContext(env, mode);
+  if (mode === 'cron_once') {
+    validateManualCronOwner(env);
+    const source = await readFile(new URL('../api/cron/reconcile-webhooks.mjs', import.meta.url));
+    const blob = createHash('sha1').update(`blob ${source.length}\0`).update(source).digest('hex');
+    if (blob !== 'eba741ad445065f0a68d7040b1ec05ccb080642a') throw new Error('The reviewed cron source changed.');
+    const jwt = createGithubAppJwt({ appId: env.CODEX_DELIVERY_APP_ID, privateKey: env.CODEX_DELIVERY_APP_PRIVATE_KEY });
+    await verifyRecoveryInstallation(env, jwt, fetchImpl);
+  }
   const databaseUrl = new URL(env.AGENTIC_DELIVERY_REPLAY_DATABASE_URL);
   databaseUrl.hostname = databaseUrl.hostname.replace('-pooler.', '.');
   const client = sql ?? neon(databaseUrl.toString());
@@ -360,9 +393,11 @@ export async function followUp({ env = process.env, mode, guid, archiveDigest, s
   const output = { statusCode: null, setHeader() {}, end(value) { this.body = JSON.parse(value); } };
   await reconcileWebhookDeliveries({ req: { method: 'GET', headers: { authorization: `Bearer ${cronSecret}` } },
     res: output, env: { ...env, CRON_SECRET: cronSecret }, store: selectedStore,
-    fetchImpl: boundedFetch({ fetchImpl, targetId }), redeliveryLimit: targetId ? 1 : 0 });
+    fetchImpl: mode === 'cron_once' ? boundedCronFetch({ fetchImpl }) : boundedFetch({ fetchImpl, targetId }),
+    redeliveryLimit: targetId || mode === 'cron_once' ? 1 : 0 });
   if (output.statusCode !== 200 || (targetId && output.body.redelivery_requests !== 1)) throw new Error('The bounded reconciliation did not complete.');
-  return { mode, result: output.body, after: await inspectRecovery(client) };
+  return { mode, result: output.body,
+    after: mode === 'cron_once' ? await inspectRecoverySummary(client) : await inspectRecovery(client) };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

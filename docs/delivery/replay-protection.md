@@ -224,6 +224,14 @@ Keep the five-minute signed-envelope window and participant modes unchanged.
 
 The same reviewed-main operator workflow provides `reconciliation_followup`:
 
+- `cron_once` runs the shared reconciler with its source checked against the
+  reviewed production commit, using the existing App and database credentials. Only the
+  owner can dispatch or rerun it. Each invocation permits at most one GitHub
+  redelivery request and uses the normal durable cooldown and attempt limits.
+  It does not reset receipts. The output contains aggregate readback only.
+  This tests the shared reconciler in Actions, not Vercel scheduling or hosting.
+  Inspect each result before requesting another invocation.
+
 - `inspect` reads archive count, guard enforcement, queue states, scan state and
   pending receipt identities in a read-only repeatable-read transaction. Its
   output includes delivery identifiers, so do not use it when the Actions log
