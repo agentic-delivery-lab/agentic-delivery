@@ -54,7 +54,16 @@ export function readOnlyMounts(text, roots) {
 
 // Capture the objects actually inspected by the controller. A systemd user
 // manager can resolve the same paths in a different mount namespace.
+export function supervisedMountRoots(roots, required) {
+  // These directories are deliberately masked in the service. Bind only the
+  // required objects below them, so the mask remains effective for other data.
+  const masked = new Set(['/home', '/root', '/etc', '/var', '/opt', '/srv', '/mnt', '/media', '/run', '/tmp']);
+  return [...new Set(roots.flatMap(root => masked.has(root)
+    ? required.filter(file => inside(root, file)) : [root]))];
+}
+
 export async function supervisedMountEvidence(text, roots, required) {
+  roots = supervisedMountRoots(roots, required);
   const points = text.trim().split('\n').map(line => {
     const [left, right] = line.split(' - ');
     const fields = left?.split(' ');

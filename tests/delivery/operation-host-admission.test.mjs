@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { operationRuntimeDigest } from '../../scripts/lib/operation-runtime-admission.mjs';
-import { createHostOperationRuntime, readOnlyMounts, supervisedMountEvidence, unprivilegedController, verifySignedHostAdmission } from '../../scripts/lib/operation-host-admission.mjs';
+import { createHostOperationRuntime, readOnlyMounts, supervisedMountEvidence, supervisedMountRoots, unprivilegedController, verifySignedHostAdmission } from '../../scripts/lib/operation-host-admission.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 function keys() {
@@ -99,6 +99,11 @@ test('supervised mount evidence includes nested mounts and rejects unsafe paths'
   assert.deepEqual(evidence.entries.map(entry => entry.path), [root, nested]);
   assert.ok(evidence.entries.every(entry => /^\d+$/.test(entry.dev) && /^\d+$/.test(entry.ino)));
   await assert.rejects(supervisedMountEvidence(mounts, ['/'], []), { code: 'OPERATION_ADMISSION_HOLD' });
+});
+
+test('masked directories expose only required runtime objects', () => {
+  assert.deepEqual(supervisedMountRoots(['/opt', '/srv/runtime'], ['/opt/controller', '/opt/runtime/node', '/srv/runtime/codex']),
+    ['/opt/controller', '/opt/runtime/node', '/srv/runtime']);
 });
 
 test('the controller must be unprivileged and unable to gain privileges', () => {
