@@ -2,7 +2,7 @@
 // qualification, not operation/runtime admission or a participant release.
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, lstat, realpath, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -99,11 +99,20 @@ export function validateStrategyContextReference(value) {
 // Materialize the unchanged admitted selector and schemas, resolving packages
 // from the controller's locked dependencies. Never import authority worktree
 // code. This scratch module is removed even when validation/import fails.
-async function applicableRequirements(root, pin, repositoryId) {
+async function applicableRequirements(root, pin, repositoryId, scratchRoot) {
   const source = await read(root, requirementsTooling.commit, requirementsTooling.path);
   requireValue(hash(source) === requirementsTooling.sha256, 'Requirements selector tool digest does not match.');
-  const scratch = await mkdtemp(path.join(controllerRoot, 'node_modules/.strategy-context-'));
+  if (scratchRoot !== undefined) {
+    requireValue(typeof scratchRoot === 'string' && path.isAbsolute(scratchRoot)
+      && await realpath(scratchRoot) === scratchRoot, 'Trusted strategy scratch root is redirected.');
+    const info = await lstat(scratchRoot);
+    requireValue(info.isDirectory() && info.uid === process.getuid() && !(info.mode & 0o077)
+      && scratchRoot !== controllerRoot && !scratchRoot.startsWith(controllerRoot + path.sep),
+    'Trusted strategy scratch root must be private and outside the controller.');
+  }
+  const scratch = await mkdtemp(path.join(scratchRoot ?? path.join(controllerRoot, 'node_modules'), '.strategy-context-'));
   try {
+    if (scratchRoot) await symlink(path.join(controllerRoot, 'node_modules'), path.join(scratch, 'node_modules'), 'dir');
     await mkdir(path.join(scratch, 'tools'));
     await mkdir(path.join(scratch, 'contracts'));
     await writeFile(path.join(scratch, requirementsTooling.path), source);
@@ -115,7 +124,7 @@ async function applicableRequirements(root, pin, repositoryId) {
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
-export async function loadStrategyContext({ architectureRoot, requirementsRoot, readRepository, origin, sourceIssue } = {}) {
+export async function loadStrategyContext({ architectureRoot, requirementsRoot, readRepository, origin, sourceIssue, scratchRoot } = {}) {
   try {
     requireValue(origin && typeof readRepository === 'function', 'Native source context is required.');
     requireSourceOrigin(origin);
@@ -134,7 +143,7 @@ export async function loadStrategyContext({ architectureRoot, requirementsRoot, 
     await verifyRepository(readRepository, pin, requirementsRoot);
     await git(requirementsRoot, ['merge-base', '--is-ancestor', requirementsTooling.commit,
       (await readRepository(pin.repository)).defaultCommit]);
-    const applicability = await applicableRequirements(requirementsRoot, pin, origin.repositoryId);
+    const applicability = await applicableRequirements(requirementsRoot, pin, origin.repositoryId, scratchRoot);
     const model = await yaml('architecture/domain/bounded-contexts.yml');
     const map = await yaml('architecture/domain/context-map.yml');
     const inventory = await yaml('architecture/references/decision-inventory.yml');

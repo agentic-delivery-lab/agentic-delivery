@@ -342,7 +342,7 @@ export class NeonReplayStore {
   async controllerReceipt(key) {
     validKey(key);
     const rows = await this.#query(
-      `SELECT status, lease_expires_at, lease_token, next_attempt_at, github_delivery_id, attempt_count,
+      `SELECT status, lease_expires_at, expires_at, lease_token, next_attempt_at, github_delivery_id, attempt_count,
               origin_repository, origin_repository_id::text AS origin_repository_id,
               source_issue_number, controller_commit, workflow_run_id, workflow_run_attempt
        FROM public.webhook_controller_receipts WHERE replay_key = $1`,

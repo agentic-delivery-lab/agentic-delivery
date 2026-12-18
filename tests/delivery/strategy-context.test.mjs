@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, readdir, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { parseRepositoryYaml } from '../../scripts/lib/yaml.mjs';
 import { loadStrategyContext, assertSourceIssueIdentity, requireSameStrategyContext, strategyContextData, strategyContextReference, validateStrategyContextReference } from '../../scripts/lib/strategy-context.mjs';
 import { contextFixture } from '../helpers/strategy-context.mjs';
@@ -76,6 +77,16 @@ test('approved context reproduces immutable source, applicability and data diges
   assert.equal(context.evaluation.scope, 'offline-proposal-only');
   assert.deepEqual((await loadStrategyContext(options())), context);
   assert.ok(Buffer.byteLength(strategyContextData(context)) <= 48 * 1024);
+});
+
+test('host scratch resolves locked dependencies outside the controller and is removed', { skip: process.platform !== 'linux' }, async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'strategy-host-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const expected = await loadStrategyContext(options());
+  assert.deepEqual(await loadStrategyContext(options({ scratchRoot: root })), expected);
+  assert.deepEqual(await readdir(root), []);
+  await symlink(root, path.join(root, 'redirect'));
+  await assert.rejects(loadStrategyContext(options({ scratchRoot: path.join(root, 'redirect') })), { code: 'STRATEGY_CONTEXT_HOLD' });
 });
 
 test('changed native authority and missing source inputs hold', async () => {

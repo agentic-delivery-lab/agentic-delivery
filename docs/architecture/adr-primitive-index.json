@@ -354,6 +354,7 @@
         "primitive-selection-validator",
         "project-planning-context-selector",
         "project-planning-context-validator",
+        "queued-operation-delivery",
         "quota-diagnostics-contract",
         "repository-dispatch-event-normalizer",
         "repository-dispatch-transport",
@@ -545,6 +546,7 @@
         "primitive-selection-validator",
         "project-planning-context-selector",
         "project-planning-context-validator",
+        "queued-operation-delivery",
         "quota-diagnostics-contract",
         "repository-dispatch-event-normalizer",
         "repository-dispatch-transport",
@@ -1702,6 +1704,19 @@
       ],
       "domains": [
         "agentic-delivery-governance"
+      ]
+    },
+    {
+      "id": "queued-operation-delivery",
+      "path": "scripts/queued-operation-delivery.mjs",
+      "location": "scripts/queued-operation-delivery.mjs",
+      "kind": "script",
+      "enforcement": "deterministic",
+      "adrs": [
+        "ADR-0018"
+      ],
+      "domains": [
+        "agentic-delivery-control-plane"
       ]
     },
     {
