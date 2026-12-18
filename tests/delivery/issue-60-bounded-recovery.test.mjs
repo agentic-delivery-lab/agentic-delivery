@@ -3,7 +3,20 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { boundedCronFetch, boundedFetch, followUp, inspectExhaustedDeliveries, inspectRecovery, inspectRecoverySummary, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateManualCronOwner, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
+import { boundedCronFetch, boundedFetch, cronStatusReporter, followUp, inspectExhaustedDeliveries, inspectRecovery, inspectRecoverySummary, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateManualCronOwner, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
+
+test('manual cron emits only a bounded status before later failures', async () => {
+  const lines = [];
+  const reporter = cronStatusReporter(line => lines.push(line));
+  await assert.rejects(async () => {
+    reporter.record(429);
+    throw new Error('readback unavailable');
+  });
+  reporter.record(200);
+  reporter.record('sensitive');
+  assert.deepEqual(reporter.statuses, [429]);
+  assert.deepEqual(lines.map(JSON.parse), [{ event: 'manual_cron_redelivery_status', http_status: 429 }]);
+});
 
 test('manual cron requires the owner and bounds GitHub writes to one redelivery', async () => {
   const owner = { GITHUB_ACTOR_ID: '14937399', GITHUB_ACTOR: 'sjefsharp',
@@ -13,9 +26,11 @@ test('manual cron requires the owner and bounds GitHub writes to one redelivery'
     assert.throws(() => validateManualCronOwner({ ...owner, [key]: 'other' }));
   }
   const calls = [];
-  const guarded = boundedCronFetch({ fetchImpl: async (url, options) => {
-    calls.push({ url, options }); return { ok: true };
-  } });
+  const statuses = [];
+  const guarded = boundedCronFetch({ onRedeliveryStatus: status => statuses.push(status),
+    fetchImpl: async (url, options) => {
+      calls.push({ url, options }); return { ok: false, status: 422 };
+    } });
   const history = 'https://api.github.com/app/hook/deliveries';
   await guarded(history);
   await guarded(history + '/123/attempts', { method: 'POST' });
@@ -24,6 +39,7 @@ test('manual cron requires the owner and bounds GitHub writes to one redelivery'
   await assert.rejects(guarded(history + '/123', { method: 'POST' }));
   await assert.rejects(guarded(history, { method: 'DELETE' }));
   assert.equal(calls.length, 2);
+  assert.deepEqual(statuses, [422]);
   assert.ok(calls.every(call => call.options.redirect === 'error'));
 });
 
