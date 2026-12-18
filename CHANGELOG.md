@@ -11,6 +11,9 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Report bounded source-read outcomes for unlinked receipts without exposing
+  source identities, so operators can distinguish open issues from unavailable reads.
+
 - Verify the current closure of unlinked receipt source issues during
   read-only inspection without logging source identities.
 

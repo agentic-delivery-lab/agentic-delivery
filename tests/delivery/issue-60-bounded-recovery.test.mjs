@@ -15,15 +15,17 @@ test('unlinked source verification omits source identities and holds unavailable
   const result = await inspectUnlinkedSourceIssues(rows, {}, async ({ identity }) => {
     calls += 1;
     if (identity.sourceIssueNumber === 5) throw new Error('unavailable');
-    return true;
+    return 'closed';
   });
   assert.equal(calls, 2);
   assert.deepEqual(result, [
-    { guid: 'one', closed_verified: true }, { guid: 'two', closed_verified: false }, { guid: 'three', closed_verified: false },
+    { guid: 'one', closed_verified: true, source_readback: 'closed' },
+    { guid: 'two', closed_verified: false, source_readback: 'source-unavailable' },
+    { guid: 'three', closed_verified: false, source_readback: 'invalid-identity' },
   ]);
   await assert.rejects(inspectUnlinkedSourceIssues(Array(21).fill({}), {}), /exceeds its bound/);
   let batchCalls = 0;
-  const batch = await inspectUnlinkedSourceIssues(Array(5).fill(rows[0]), {}, async () => { batchCalls += 1; return true; });
+  const batch = await inspectUnlinkedSourceIssues(Array(5).fill(rows[0]), {}, async () => { batchCalls += 1; return 'closed'; });
   assert.equal(batchCalls, 4);
   assert.equal(batch[4].closed_verified, null);
 });

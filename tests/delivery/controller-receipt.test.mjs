@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { finalizeAgentInvocation, verifyClosedSourceIssue } from '../../scripts/finalize-agent-invocation.mjs';
+import { finalizeAgentInvocation, inspectClosedSourceIssue, verifyClosedSourceIssue } from '../../scripts/finalize-agent-invocation.mjs';
 import { packRepositoryDispatchClientPayload } from '../../scripts/lib/agent-invocation.mjs';
 import {
   DEFAULT_CONTROLLER_MAX_ATTEMPTS,
@@ -59,6 +59,26 @@ test('closed-source verification requires the exact repository and a closed non-
     };
     assert.equal(await verifyClosedSourceIssue({ env, envelope: invocationEvent(), identity: receiptIdentity, fetchImpl }), expected);
     assert.equal(revoked, true);
+  }
+});
+
+test('source inspection distinguishes an unavailable read from an open issue', async () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const env = { GITHUB_REPOSITORY: 'agentic-delivery-lab/agentic-delivery',
+    CODEX_DELIVERY_APP_ID: '123', CODEX_DELIVERY_APP_INSTALLATION_ID: '456',
+    CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+  for (const [failure, expected] of [['token', 'token-unavailable'], ['repository', 'repository-unavailable'],
+    ['issue', 'issue-unavailable'], ['open', 'open'], ['revoke', 'revocation-unconfirmed']]) {
+    const fetchImpl = async url => {
+      if (url.endsWith('/access_tokens')) return failure === 'token' ? new Response(null, { status: 403 })
+        : Response.json({ token: 'fixture', expires_at: new Date(Date.now() + 600_000).toISOString() });
+      if (url.endsWith('/installation/token')) return new Response(null, { status: failure === 'revoke' ? 500 : 204 });
+      if (url.includes('/issues/')) return failure === 'issue' ? new Response(null, { status: 404 })
+        : Response.json({ number: 11, state: failure === 'open' ? 'open' : 'closed' });
+      return failure === 'repository' ? new Response(null, { status: 404 })
+        : Response.json({ id: Number(receiptIdentity.originRepositoryId), full_name: receiptIdentity.originRepository });
+    };
+    assert.equal(await inspectClosedSourceIssue({ env, envelope: invocationEvent(), identity: receiptIdentity, fetchImpl }), expected);
   }
 });
 
