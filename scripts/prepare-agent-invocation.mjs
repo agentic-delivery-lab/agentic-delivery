@@ -18,6 +18,7 @@ import { loadParticipantRegistry, participantForRepository } from './lib/partici
 import { validateEventEnvelope } from './lib/control-plane-contracts.mjs';
 import { controllerRunLeaseToken, FileReplayStore, replayKey, validateReceivedAt } from './lib/replay-protection.mjs';
 import { NeonReplayStore } from './lib/neon-replay-store.mjs';
+import { verifyDispatchQueueAdmission } from './lib/dispatch-queue-admission.mjs';
 import actorCatalog from '../config/agent-actors.json' with { type: 'json' };
 
 const API_VERSION = '2026-03-10';
@@ -122,12 +123,17 @@ export async function prepareAgentInvocation({ env = process.env, fetchImpl = fe
   const envelope = unwrapRepositoryDispatchClientPayload(event?.client_payload);
   const envelopeValidation = validateEventEnvelope(envelope);
   if (!envelopeValidation.valid) throw new Error(`The repository dispatch envelope is invalid: ${envelopeValidation.errors.join(' ')}`);
-  if (envelope.received_at !== undefined) {
+  const dispatchSecret = env.AGENTIC_DELIVERY_DISPATCH_SECRET || env.CODEX_DELIVERY_DISPATCH_SECRET;
+  const admittedQueue = Boolean(env.DISPATCH_QUEUE_ADMISSION) && verifyDispatchQueueAdmission({
+    admission: env.DISPATCH_QUEUE_ADMISSION, envelope, secret: dispatchSecret,
+    runId: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, now: now(),
+  });
+  if (env.DISPATCH_QUEUE_ADMISSION && !admittedQueue) throw new Error('The dispatch queue admission is invalid.');
+  if (!admittedQueue && envelope.received_at !== undefined) {
     const freshness = validateReceivedAt(envelope.received_at, { now: now() });
     if (!freshness.valid) throw new Error(`The repository dispatch envelope is stale: ${freshness.reason}`);
   }
-  const dispatchSecret = env.AGENTIC_DELIVERY_DISPATCH_SECRET || env.CODEX_DELIVERY_DISPATCH_SECRET;
-  if (dispatchSecret || envelope.dispatch_signature !== undefined || envelope.dispatch_timestamp !== undefined) {
+  if (!admittedQueue && (dispatchSecret || envelope.dispatch_signature !== undefined || envelope.dispatch_timestamp !== undefined)) {
     const signature = validateDispatchEnvelopeSignature({ secret: dispatchSecret, envelope, now: now() });
     if (!signature.valid) throw new Error(`The repository dispatch signature is invalid: ${signature.reason}`);
   }

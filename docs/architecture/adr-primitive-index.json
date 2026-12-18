@@ -317,6 +317,8 @@
         "curated-changelog",
         "delivery-participant-policy-resolver",
         "delivery-state-domain-language",
+        "dispatch-queue-admission",
+        "dispatch-queue-admission-step",
         "durable-operation-controller-session",
         "evaluation-finding-router",
         "evaluation-finding-router-cli",
@@ -503,6 +505,8 @@
         "curated-changelog",
         "delivery-participant-policy-resolver",
         "delivery-state-domain-language",
+        "dispatch-queue-admission",
+        "dispatch-queue-admission-step",
         "durable-operation-controller-session",
         "evaluation-finding-router",
         "evaluation-finding-router-cli",
@@ -922,6 +926,32 @@
       "domains": [
         "agentic-delivery-control-plane",
         "agentic-delivery-governance"
+      ]
+    },
+    {
+      "id": "dispatch-queue-admission",
+      "path": "scripts/lib/dispatch-queue-admission.mjs",
+      "location": "scripts/lib/dispatch-queue-admission.mjs",
+      "kind": "validator",
+      "enforcement": "deterministic",
+      "adrs": [
+        "ADR-0018"
+      ],
+      "domains": [
+        "agentic-delivery-control-plane"
+      ]
+    },
+    {
+      "id": "dispatch-queue-admission-step",
+      "path": "scripts/admit-dispatch-queue.mjs",
+      "location": "scripts/admit-dispatch-queue.mjs",
+      "kind": "script",
+      "enforcement": "deterministic",
+      "adrs": [
+        "ADR-0018"
+      ],
+      "domains": [
+        "agentic-delivery-control-plane"
       ]
     },
     {
