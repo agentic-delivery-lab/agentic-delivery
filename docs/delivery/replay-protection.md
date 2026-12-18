@@ -36,9 +36,11 @@ pin containing a copy of the finalizer. Dependencies are installed from that
 same checkout. This keeps an older participant pin from replacing the trusted
 dispatcher code or making receipt settlement depend on an unrelated
 implementation revision. Failed runs become retryable with backoff while
-controller attempts remain, then exhausted. Empty, missing, unknown and `hold`
-routes cannot complete, even with a successful workflow result or skipped
-delivery. They follow the same bounded retry/exhaustion path. The finalizer
+controller attempts remain, then exhausted. Empty, missing and unknown routes
+cannot complete. A `hold` remains retryable unless classification succeeded,
+delivery was skipped and a separate read-only GitHub check confirms the exact
+source issue is closed. Pull request sources and failed readback cannot use
+this path. Unresolved holds follow the bounded retry/exhaustion path. The finalizer
 reports the status returned by the settlement write; it does not infer retry
 eligibility from transport success or a later read. A skipped delivery for a
 successfully classified supported route in shadow or read-only mode remains

@@ -444,12 +444,16 @@ jobs:
       - name: Persist invocation completion or retryability
         env:
           AGENTIC_DELIVERY_REPLAY_DATABASE_URL: ${{ secrets.AGENTIC_DELIVERY_REPLAY_DATABASE_URL }}
+          CODEX_DELIVERY_APP_ID: ${{ vars.CODEX_DELIVERY_APP_ID }}
+          CODEX_DELIVERY_APP_PRIVATE_KEY: ${{ secrets.CODEX_DELIVERY_APP_PRIVATE_KEY }}
+          CODEX_DELIVERY_APP_INSTALLATION_ID: ${{ vars.CODEX_DELIVERY_APP_INSTALLATION_ID }}
           CONTROLLER_EVENT_PATH: ${{ steps.normalized-finalizer-event.outputs.event_path }}
           ORIGIN_REPOSITORY: ${{ needs.classify.outputs.origin_repository }}
           ORIGIN_REPOSITORY_ID: ${{ needs.classify.outputs.origin_repository_id }}
           SOURCE_ISSUE: ${{ needs.classify.outputs.source_issue }}
           CONTROLLER_COMMIT: ${{ needs.classify.outputs.controller_commit }}
           INVOCATION_ROUTE: ${{ needs.classify.outputs.route }}
+          INVOCATION_CLASSIFIED_AND_SKIPPED: ${{ needs.classify.result == 'success' && needs.deliver.result == 'skipped' }}
           INVOCATION_RESULT: ${{ needs.classify.result == 'success' && needs.classify.outputs.route != '' && needs.classify.outputs.route != 'hold' && (needs.deliver.result == 'success' || needs.deliver.result == 'skipped') && 'success' || 'failure' }}
         run: GITHUB_EVENT_PATH="$CONTROLLER_EVENT_PATH" node scripts/finalize-agent-invocation.mjs
         working-directory: dispatch-boundary

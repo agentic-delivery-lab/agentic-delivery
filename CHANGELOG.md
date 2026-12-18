@@ -9,6 +9,12 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Settle skipped holds for independently verified closed source issues,
+  avoiding repeated deliveries while keeping unresolved holds retryable.
+- Send GitHub App repository IDs as integers as required by the API.
+
 ### Added
 
 - Report the GitHub HTTP status of bounded manual reconciliation requests

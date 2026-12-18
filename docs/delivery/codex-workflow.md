@@ -200,8 +200,11 @@ commit, and Actions run ID and attempt under the active receipt lease. The
 finalizer verifies this identity before completing or retrying the receipt.
 The workflow computes the finalizer result from classification, the selected
 route, and delivery status, and passes the route explicitly to the finalizer.
-Empty, missing, unknown and `hold` routes cannot complete when delivery is
-skipped or transport succeeds. Retry settlement returns either retryable or
+Empty, missing and unknown routes cannot complete when delivery is skipped or
+transport succeeds. A `hold` can settle only when classification succeeded,
+delivery was skipped and the workflow independently reads the exact source
+issue as closed. Pull request sources and unavailable or mismatched GitHub
+readback remain retryable. Retry settlement returns either retryable or
 exhausted from the same store write. Shadow and read-only skips on a successful
 supported route remain intentional invocation completion; they do not prove
 software delivery or acceptance.

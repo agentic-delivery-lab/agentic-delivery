@@ -88,7 +88,7 @@ test('GitHub App provider can narrow an installation token to repository IDs', a
   });
 
   assert.equal(await provider.token({ repositoryIds: ['777777777'] }), 'scoped');
-  assert.deepEqual(requestBody.repository_ids, ['777777777']);
+  assert.deepEqual(requestBody.repository_ids, [777777777]);
 });
 
 test('GitHub App provider applies the active intake profile with the origin repository restriction', async () => {
@@ -109,7 +109,7 @@ test('GitHub App provider applies the active intake profile with the origin repo
   });
 
   assert.equal(await provider.token({ repositoryIds: ['777777777'] }), 'origin-scoped');
-  assert.deepEqual(requestBody, { permissions, repository_ids: ['777777777'] });
+  assert.deepEqual(requestBody, { permissions, repository_ids: [777777777] });
 });
 
 test('revocation reports partial failure while still attempting every issued token', async () => {

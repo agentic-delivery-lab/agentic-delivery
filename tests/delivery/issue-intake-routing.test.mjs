@@ -182,7 +182,7 @@ test('central intake mints an origin-scoped App token instead of using the contr
     reasonRoute: modelRoute('plan', 'task', 'ready-for-plan'),
   });
   assert.equal(result.route, 'plan');
-  assert.deepEqual(tokenRequests[0].repository_ids, ['777777777']);
+  assert.deepEqual(tokenRequests[0].repository_ids, [777777777]);
   assert.ok(apiCalls.length > 0 && apiCalls.every((authorization) => authorization === 'Bearer origin-scoped-token'));
 });
 
@@ -271,7 +271,7 @@ test('shadow participant intake requests read-only origin App permissions', asyn
     config,
     reasonRoute: modelRoute('plan', 'task', 'ready-for-plan'),
   });
-  assert.deepEqual(tokenRequests[0].repository_ids, ['777777777']);
+  assert.deepEqual(tokenRequests[0].repository_ids, [777777777]);
   assert.equal(tokenRequests[0].permissions.issues, 'read');
   assert.equal(tokenRequests[0].permissions.contents, 'read');
 });
@@ -375,7 +375,7 @@ test('normal issue intake reads metadata with the registered shadow profile and 
   assert.equal(result.metadata.lifecycleStage, 'planning');
   assert.equal(result.metadata.readiness, 'ready');
   assert.deepEqual(tokenRequests[0], {
-    repository_ids: ['777777777'],
+    repository_ids: [777777777],
     permissions: {
       contents: 'read', issues: 'read', pull_requests: 'read', metadata: 'read',
       issue_fields: 'read', issue_types: 'read',
