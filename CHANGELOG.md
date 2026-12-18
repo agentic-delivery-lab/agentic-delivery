@@ -11,6 +11,9 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add an owner-only manual reconciliation mode with a one-redelivery limit
+  and aggregate readback.
+
 - Verify separate owner and host signatures and read-only Linux mounts for
   source-only runtime admission and exact-fence recovery. Actions remain held.
 

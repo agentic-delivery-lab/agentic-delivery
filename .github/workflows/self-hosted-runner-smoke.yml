@@ -21,9 +21,9 @@ on:
         default: ''
 
       reconciliation_followup:
-        description: Issue 60 follow-up (inspect_summary prints aggregate counts, retry-attempt buckets and checkpoint/guard status; scan sends no replay; replay_one sends at most one)
+        description: Inspect or run bounded reconciliation (cron_once allows one owner-triggered redelivery)
         type: choice
-        options: [disabled, inspect, inspect_summary, inspect_exhausted, inspect_mismatched_attempts, preview_mismatched_archive, apply_mismatched_archive, scan, replay_one]
+        options: [disabled, inspect, inspect_summary, inspect_exhausted, inspect_mismatched_attempts, preview_mismatched_archive, apply_mismatched_archive, scan, replay_one, cron_once]
         default: disabled
 
       recovery_archive_sha256:
@@ -127,6 +127,14 @@ jobs:
       - name: Check out the reviewed recovery implementation
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
+
+      - name: Check out the reviewed production reconciler
+        if: inputs.reconciliation_followup == 'cron_once'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: 5385056ebbdd2e5bcde17f00a30ef40b61d17ec7
+          path: production-cron
           persist-credentials: false
 
       - name: Set up pnpm and Node.js
