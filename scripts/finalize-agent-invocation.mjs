@@ -20,6 +20,10 @@ const completableRoutes = new Set(['refine', 'research', 'requirements', 'archit
 // revision. Never infer closure from the controller's derived lifecycle.
 export async function verifyClosedSourceIssue({ env, envelope, identity, fetchImpl = fetch }) {
   if (!['issue', 'issue_comment'].includes(envelope.source?.kind)) return false;
+  const repositoryParts = String(identity?.originRepository ?? '').split('/');
+  if (repositoryParts.length !== 2 || repositoryParts.some(part => !/^[A-Za-z0-9_.-]+$/.test(part)
+    || part === '.' || part === '..') || !/^[1-9][0-9]*$/.test(String(identity.originRepositoryId ?? ''))
+    || !Number.isSafeInteger(identity.sourceIssueNumber) || identity.sourceIssueNumber < 1) return false;
   let provider;
   let closed = false;
   try {

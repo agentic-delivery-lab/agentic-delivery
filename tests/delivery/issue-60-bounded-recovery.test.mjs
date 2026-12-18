@@ -3,7 +3,30 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { boundedCronFetch, boundedFetch, cronStatusReporter, followUp, inspectExhaustedDeliveries, inspectRecovery, inspectRecoverySummary, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateManualCronOwner, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
+import { boundedCronFetch, boundedFetch, cronStatusReporter, followUp, inspectExhaustedDeliveries, inspectRecovery, inspectRecoverySummary, inspectUnlinkedSourceIssues, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateManualCronOwner, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
+
+test('unlinked source verification omits source identities and holds unavailable reads', async () => {
+  const rows = [
+    { guid: 'one', origin_repository: 'private/repo', origin_repository_id: '123', source_issue_number: 4, extra_secret: 'hidden' },
+    { guid: 'two', origin_repository: 'private/repo', origin_repository_id: '123', source_issue_number: 5 },
+    { guid: 'three', origin_repository: '../bad', origin_repository_id: '123', source_issue_number: 6 },
+  ];
+  let calls = 0;
+  const result = await inspectUnlinkedSourceIssues(rows, {}, async ({ identity }) => {
+    calls += 1;
+    if (identity.sourceIssueNumber === 5) throw new Error('unavailable');
+    return true;
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(result, [
+    { guid: 'one', closed_verified: true }, { guid: 'two', closed_verified: false }, { guid: 'three', closed_verified: false },
+  ]);
+  await assert.rejects(inspectUnlinkedSourceIssues(Array(21).fill({}), {}), /exceeds its bound/);
+  let batchCalls = 0;
+  const batch = await inspectUnlinkedSourceIssues(Array(5).fill(rows[0]), {}, async () => { batchCalls += 1; return true; });
+  assert.equal(batchCalls, 4);
+  assert.equal(batch[4].closed_verified, null);
+});
 
 test('manual cron emits only a bounded status before later failures', async () => {
   const lines = [];
