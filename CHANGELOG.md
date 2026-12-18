@@ -11,6 +11,9 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Verify the current closure of unlinked receipt source issues during
+  read-only inspection without logging source identities.
+
 - Include read-only queue, archive and observation links in receipt inspection.
 
 - Report the GitHub HTTP status of bounded manual reconciliation requests

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { neon } from '@neondatabase/serverless';
 import { createGithubAppJwt } from './lib/github-app.mjs';
 import { loadParticipantRegistry, participantForRepository } from './lib/participant-registry.mjs';
+import { verifyClosedSourceIssue } from './finalize-agent-invocation.mjs';
 import { MANIFEST_SHA256, verifyAbsentHistory } from './archive-issue-60-deliveries.mjs';
 
 export function validateRecoveryContext(env, mode) {
@@ -104,6 +105,7 @@ export async function inspectRecovery(sql, { includeUnlinked = false } = {}) {
     ...(includeUnlinked ? [sql`SELECT split_part(c.replay_key, ':', 2) AS guid, c.status, c.attempt_count, c.created_at,
       c.expires_at, (count(*) OVER ())::text AS total_unlinked,
       c.origin_repository_id IS NOT NULL AS source_attributed,
+      c.origin_repository, c.origin_repository_id::text, c.source_issue_number,
       (SELECT q.request_status FROM public.webhook_redelivery_requests q
         WHERE q.delivery_guid = split_part(c.replay_key, ':', 2)) AS queue_status,
       EXISTS (SELECT 1 FROM public.webhook_redelivery_archive a
@@ -116,6 +118,39 @@ export async function inspectRecovery(sql, { includeUnlinked = false } = {}) {
   return { archived: rows[0][0]?.count, queue: rows[1], scan: rows[2], pending_receipts: rows[3],
     archive_guard_enabled: rows[4][0]?.archive_guard_enabled,
     ...(includeUnlinked ? { unlinked_receipts: rows[5] } : {}) };
+}
+
+// Keep source identities out of Actions logs, including private repositories.
+// A failed read is unknown, and never evidence that an issue is open.
+export async function inspectUnlinkedSourceIssues(rows, env, verify = verifyClosedSourceIssue) {
+  if (!Array.isArray(rows) || rows.length > 20) throw new Error('Unlinked receipt inspection exceeds its bound.');
+  const summaryKeys = ['guid', 'status', 'attempt_count', 'created_at', 'expires_at', 'total_unlinked',
+    'source_attributed', 'queue_status', 'archived', 'observed'];
+  const summarize = row => Object.fromEntries(summaryKeys.filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]]));
+  const inspect = async (row) => {
+    const { origin_repository, origin_repository_id, source_issue_number } = row;
+    const valid = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(origin_repository ?? '')
+      && !origin_repository.split('/').some(part => part === '.' || part === '..')
+      && /^[1-9][0-9]*$/.test(origin_repository_id ?? '')
+      && Number.isSafeInteger(source_issue_number) && source_issue_number > 0;
+    let closedVerified = false;
+    if (valid) {
+      try {
+        closedVerified = await verify({
+          env, envelope: { source: { kind: 'issue' } },
+          identity: { originRepository: origin_repository, originRepositoryId: origin_repository_id,
+            sourceIssueNumber: source_issue_number },
+        });
+      } catch { /* Unavailable readback remains unverified. */ }
+    }
+    return { ...summarize(row), closed_verified: closedVerified === true };
+  };
+  // One batch leaves time for token revocation within the seven-minute job.
+  const result = await Promise.all(rows.slice(0, 4).map(inspect));
+  for (const row of rows.slice(4)) {
+    result.push({ ...summarize(row), closed_verified: null });
+  }
+  return result;
 }
 
 export async function inspectRecoverySummary(sql) {
@@ -409,7 +444,10 @@ export async function followUp({ env = process.env, mode, guid, archiveDigest, s
   const databaseUrl = new URL(env.AGENTIC_DELIVERY_REPLAY_DATABASE_URL);
   databaseUrl.hostname = databaseUrl.hostname.replace('-pooler.', '.');
   const client = sql ?? neon(databaseUrl.toString());
-  if (mode === 'inspect') return { mode, ...await inspectRecovery(client, { includeUnlinked: true }) };
+  if (mode === 'inspect') {
+    const inspection = await inspectRecovery(client, { includeUnlinked: true });
+    return { mode, ...inspection, unlinked_receipts: await inspectUnlinkedSourceIssues(inspection.unlinked_receipts, env) };
+  }
   if (mode === 'inspect_summary') return { mode, ...await inspectRecoverySummary(client) };
   if (mode === 'inspect_exhausted') return { mode, ...await inspectExhaustedDeliveries(client, env, fetchImpl) };
   if (mode === 'inspect_mismatched_attempts') return { mode, ...await inspectMismatchedAttempts(client, env, fetchImpl) };

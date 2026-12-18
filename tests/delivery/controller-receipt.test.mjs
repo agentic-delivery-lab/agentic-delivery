@@ -26,6 +26,8 @@ const receiptIdentity = {
 
 test('closed-source verification requires the exact repository and a closed non-PR issue', async () => {
   assert.equal(await verifyClosedSourceIssue({ env: {}, envelope: invocationEvent(), identity: receiptIdentity }), false);
+  assert.equal(await verifyClosedSourceIssue({ env: {}, envelope: invocationEvent(),
+    identity: { ...receiptIdentity, originRepository: '../repo' }, fetchImpl: async () => assert.fail('Unexpected request') }), false);
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const env = {
     GITHUB_REPOSITORY: 'agentic-delivery-lab/agentic-delivery',
