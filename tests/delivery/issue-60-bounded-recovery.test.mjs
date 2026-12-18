@@ -134,6 +134,11 @@ test('independent recovery inspection uses a read-only repeatable snapshot and r
   assert.equal(inspected.archive_guard_enabled, true);
   assert.equal(calls.length, 5);
   assert.ok(calls.every((call) => call.statement.startsWith('SELECT')));
+  const receipts = calls.find((call) => call.statement.includes('FROM public.webhook_controller_receipts c'));
+  assert.match(receipts.statement, /source_attributed/);
+  assert.match(receipts.statement, /webhook_redelivery_archive/);
+  assert.match(receipts.statement, /webhook_reconciler_observations/);
+  assert.match(receipts.statement, /webhook_redelivery_requests/);
 });
 
 test('receipt summary reports only aggregate recovery state from a read-only snapshot', async () => {

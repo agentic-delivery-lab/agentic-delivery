@@ -96,9 +96,16 @@ export async function inspectRecovery(sql) {
       WHERE operator_evidence->>'manifest_sha256' = ${MANIFEST_SHA256}`,
     sql`SELECT request_status, count(*)::text AS count FROM public.webhook_redelivery_requests GROUP BY request_status`,
     sql`SELECT checkpoint_at, checkpoint_delivery_id::text, updated_at, scan_cursor IS NOT NULL AS scan_pending FROM public.webhook_reconciler_state WHERE state_key = 'github-app-deliveries'`,
-    sql`SELECT split_part(replay_key, ':', 2) AS guid, status, github_delivery_id::text AS delivery_id,
-      attempt_count, expires_at FROM public.webhook_controller_receipts
-      WHERE status <> 'completed' ORDER BY created_at LIMIT 20`,
+    sql`SELECT split_part(c.replay_key, ':', 2) AS guid, c.status, c.github_delivery_id::text AS delivery_id,
+      c.attempt_count, c.created_at, c.expires_at, c.origin_repository_id IS NOT NULL AS source_attributed,
+      (SELECT q.request_status FROM public.webhook_redelivery_requests q
+        WHERE q.delivery_guid = split_part(c.replay_key, ':', 2)) AS queue_status,
+      EXISTS (SELECT 1 FROM public.webhook_redelivery_archive a
+        WHERE a.delivery_guid = split_part(c.replay_key, ':', 2)) AS archived,
+      EXISTS (SELECT 1 FROM public.webhook_reconciler_observations o
+        WHERE o.delivery_guid = split_part(c.replay_key, ':', 2)) AS observed
+      FROM public.webhook_controller_receipts c
+      WHERE c.status <> 'completed' ORDER BY c.created_at LIMIT 20`,
     sql`SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.webhook_redelivery_requests'::regclass
       AND tgname = 'webhook_redelivery_archive_guard' AND tgenabled = 'O') AS archive_guard_enabled`,
   ], { readOnly: true, isolationLevel: 'RepeatableRead', fetchOptions: { signal: AbortSignal.timeout(30000) } });
