@@ -964,7 +964,13 @@ effective, permitted, inheritable or ambient capabilities or privilege
 escalation. The manifest must include the resolved Python, systemctl and
 systemd-run executables. The owner-approved closure also covers their
 libraries, systemd configuration and other runtime dependencies. The trusted
-host must verify the controller and its bootstrap before starting it.
+host must verify the controller and its bootstrap before starting it. The
+systemd user manager can see a different mount namespace from the controller.
+The supervised service therefore checks the identities of the approved roots
+and their nested mounts, and rechecks approved file hashes before executing
+Codex. This supplements the host's independent verification of immutable
+backing. The verifier is passed from the controller rather than resolved again
+in the user manager's namespace.
 
 The source-only adapter can be constructed after obtaining the durable store,
 exact scope and receipt fence. No production entry calls it. Before connecting

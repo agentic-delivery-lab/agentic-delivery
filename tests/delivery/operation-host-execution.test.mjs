@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { readFileSync, statSync } from 'node:fs';
 import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { createHostExecution } from '../../scripts/lib/operation-host-execution.mjs';
 
 const controllerRoot = path.resolve(import.meta.dirname, '../..');
+const evidence = file => ({ path: file, sha256: createHash('sha256').update(readFileSync(file)).digest('hex') });
+const mountEvidence = files => ({ roots: files, entries: files.map(file => {
+  const info = statSync(file, { bigint: true });
+  return { path: file, dev: String(info.dev), ino: String(info.ino) };
+}) });
 
 test('host execution refuses launch and token recording before preparation', () => {
   const execution = createHostExecution({
@@ -33,8 +40,9 @@ test('local systemd broker transports protocol and settles the synthetic token',
     policySha256: 'b', contextSha256: 'c', runtimeSha256: 'd' };
   const fence = { replayKey: 'fixture', leaseToken: '123:1', workflowRunId: '123', workflowRunAttempt: 1 };
   const execution = createHostExecution({ scope, fence, hostRoot, executionRoot, codexHome, controllerRoot,
-    manifest: { nodeExecutable: { path: await realpath(process.execPath) },
-      codexExecutable: { path: '/usr/bin/cat' }, runtimeFiles: [] } });
+    manifest: { nodeExecutable: evidence(await realpath(process.execPath)),
+      codexExecutable: evidence('/usr/bin/cat'), runtimeFiles: [] },
+    mountsEvidence: mountEvidence([controllerRoot, await realpath(process.execPath), '/usr/bin/cat']) });
   let prepared = false;
   let child;
   try {

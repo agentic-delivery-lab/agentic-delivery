@@ -1,6 +1,6 @@
 // agentic-primitive: {"id":"operation-host-admission","kind":"validator","enforcement":"deterministic","adrs":["ADR-0009","ADR-0018"],"domains":["agentic-delivery-governance","agentic-delivery-control-plane"]}
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
+import { lstat, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +50,26 @@ export function readOnlyMounts(text, roots) {
   };
   return roots.every(root => canonical(root) && covering(root).readOnly
     && mounts.filter(mount => inside(root, mount.point)).every(mount => mount.readOnly));
+}
+
+// Capture the objects actually inspected by the controller. A systemd user
+// manager can resolve the same paths in a different mount namespace.
+export async function supervisedMountEvidence(text, roots, required) {
+  const points = text.trim().split('\n').map(line => {
+    const [left, right] = line.split(' - ');
+    const fields = left?.split(' ');
+    check(right && fields?.length >= 6);
+    return fields[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+  });
+  const paths = [...new Set([...roots, ...required, ...points.filter(point => roots.some(root => inside(root, point)))])];
+  check(roots.length > 0 && paths.length <= 1024 && paths.every(p => canonical(p)
+    && !/[\s\\%]/.test(p) && !['/', '/home', '/root', '/run', '/run/user'].includes(p)));
+  const entries = await Promise.all(paths.map(async p => {
+    check(await realpath(p) === p);
+    const info = await stat(p, { bigint: true });
+    return { path: p, dev: String(info.dev), ino: String(info.ino) };
+  }));
+  return { roots: [...roots], entries };
 }
 
 export function unprivilegedController(status, uid) {
@@ -171,7 +191,10 @@ async function readAdmission(request) {
       && await realpath(admitted.codexHome) === admitted.codexHome
       && auth.isFile() && auth.uid === process.getuid() && auth.nlink === 1 && !(auth.mode & 0o077)
       && !inside(controllerRoot, admitted.codexHome) && !inside(admitted.codexHome, controllerRoot));
-    return admitted;
+    const mountsEvidence = await supervisedMountEvidence(mounts, roots,
+      [controllerRoot, request.manifest.codexExecutable.path, request.manifest.nodeExecutable.path,
+        ...request.manifest.runtimeFiles.map(file => file.path)]);
+    return { ...admitted, mountsEvidence };
   } catch { throw hold(); }
 }
 
@@ -188,11 +211,12 @@ export async function createHostOperationRuntime({ store, scope, fence, actor, m
   const runtime = { store, scope, fence, manifest, profileReference, mode: admitted.mode,
     hostRoot: admitted.hostRoot, executionRoot: admitted.executionRoot, codexHome: admitted.codexHome,
     hostExecution: createHostExecution({ scope, fence, hostRoot: admitted.hostRoot, executionRoot: admitted.executionRoot,
-      codexHome: admitted.codexHome, manifest, controllerRoot }),
+      codexHome: admitted.codexHome, manifest, controllerRoot, mountsEvidence: admitted.mountsEvidence }),
     verifyHostAdmission: async input => {
       const current = await readAdmission(input);
       check(current.mode === admitted.mode && current.hostRoot === admitted.hostRoot
-        && current.executionRoot === admitted.executionRoot && current.codexHome === admitted.codexHome);
+        && current.executionRoot === admitted.executionRoot && current.codexHome === admitted.codexHome
+        && isDeepStrictEqual(current.mountsEvidence, admitted.mountsEvidence));
       return current.proof;
     },
     confirmShutdown: ({ scope: currentScope, fence: currentFence }) => confirmHostExecutionShutdown({

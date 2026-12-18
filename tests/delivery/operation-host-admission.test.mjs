@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { operationRuntimeDigest } from '../../scripts/lib/operation-runtime-admission.mjs';
-import { createHostOperationRuntime, readOnlyMounts, unprivilegedController, verifySignedHostAdmission } from '../../scripts/lib/operation-host-admission.mjs';
+import { createHostOperationRuntime, readOnlyMounts, supervisedMountEvidence, unprivilegedController, verifySignedHostAdmission } from '../../scripts/lib/operation-host-admission.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 function keys() {
@@ -84,6 +87,18 @@ test('read-only mount checks reject writable nested and ambiguous stacked mounts
 test('production adapter rejects missing host authority rather than accepting caller keys', async () => {
   await assert.rejects(createHostOperationRuntime({ scope: {}, fence: {}, actor: 'maintainer', manifest: {} }),
     { code: 'OPERATION_ADMISSION_HOLD' });
+});
+
+test('supervised mount evidence includes nested mounts and rejects unsafe paths', { skip: process.platform !== 'linux' }, async (t) => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'adl-mount-evidence-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const nested = path.join(root, 'nested');
+  await mkdir(nested);
+  const mounts = `1 0 0:1 / / ro - ext4 /dev/root rw\n2 1 0:2 / ${nested} ro - tmpfs tmpfs rw`;
+  const evidence = await supervisedMountEvidence(mounts, [root], []);
+  assert.deepEqual(evidence.entries.map(entry => entry.path), [root, nested]);
+  assert.ok(evidence.entries.every(entry => /^\d+$/.test(entry.dev) && /^\d+$/.test(entry.ino)));
+  await assert.rejects(supervisedMountEvidence(mounts, ['/'], []), { code: 'OPERATION_ADMISSION_HOLD' });
 });
 
 test('the controller must be unprivileged and unable to gain privileges', () => {
