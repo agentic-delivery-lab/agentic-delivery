@@ -59,7 +59,7 @@ export function supervisedMountRoots(roots, required) {
   // required objects below them, so the mask remains effective for other data.
   const masked = new Set(['/home', '/root', '/etc', '/var', '/opt', '/srv', '/mnt', '/media', '/run', '/tmp']);
   return [...new Set(roots.flatMap(root => masked.has(root)
-    ? required.filter(file => inside(root, file)) : [root]))];
+    ? required.filter(file => file === root || file.startsWith(root + '/')) : [root]))];
 }
 
 export async function supervisedMountEvidence(text, roots, required) {
