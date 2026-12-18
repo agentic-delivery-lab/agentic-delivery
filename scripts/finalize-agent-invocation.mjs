@@ -18,14 +18,14 @@ const completableRoutes = new Set(['refine', 'research', 'requirements', 'archit
 // A closed source issue needs no delivery work. Verify the current GitHub
 // state independently of the pinned controller, which may be an older
 // revision. Never infer closure from the controller's derived lifecycle.
-export async function verifyClosedSourceIssue({ env, envelope, identity, fetchImpl = fetch }) {
-  if (!['issue', 'issue_comment'].includes(envelope.source?.kind)) return false;
+export async function inspectClosedSourceIssue({ env, envelope, identity, fetchImpl = fetch }) {
+  if (!['issue', 'issue_comment'].includes(envelope.source?.kind)) return 'unsupported-source';
   const repositoryParts = String(identity?.originRepository ?? '').split('/');
   if (repositoryParts.length !== 2 || repositoryParts.some(part => !/^[A-Za-z0-9_.-]+$/.test(part)
     || part === '.' || part === '..') || !/^[1-9][0-9]*$/.test(String(identity.originRepositoryId ?? ''))
-    || !Number.isSafeInteger(identity.sourceIssueNumber) || identity.sourceIssueNumber < 1) return false;
+    || !Number.isSafeInteger(identity.sourceIssueNumber) || identity.sourceIssueNumber < 1) return 'invalid-identity';
   let provider;
-  let closed = false;
+  let outcome = 'token-unavailable';
   try {
     provider = new GithubAppTokenProvider({
       repository: env.GITHUB_REPOSITORY,
@@ -44,17 +44,28 @@ export async function verifyClosedSourceIssue({ env, envelope, identity, fetchIm
       if (!response.ok) throw new Error('Current source issue could not be verified.');
       return response.json();
     };
+    outcome = 'repository-unavailable';
     const repository = await get(`/repos/${identity.originRepository}`);
     if (String(repository.id) !== identity.originRepositoryId
-      || repository.full_name !== identity.originRepository) return false;
-    const issue = await get(`/repos/${identity.originRepository}/issues/${identity.sourceIssueNumber}`);
-    closed = issue.number === identity.sourceIssueNumber && !issue.pull_request && issue.state === 'closed';
+      || repository.full_name !== identity.originRepository) {
+      outcome = 'repository-mismatch';
+    } else {
+      outcome = 'issue-unavailable';
+      const issue = await get(`/repos/${identity.originRepository}/issues/${identity.sourceIssueNumber}`);
+      outcome = issue.number !== identity.sourceIssueNumber ? 'issue-mismatch'
+        : issue.pull_request ? 'pull-request' : issue.state === 'closed' ? 'closed'
+        : issue.state === 'open' ? 'open' : 'issue-unavailable';
+    }
   } catch {
-    return false;
+    // The last attempted stage remains the only evidence available.
   } finally {
-    if (provider && !await provider.revoke()) closed = false;
+    if (provider && !await provider.revoke() && outcome !== 'token-unavailable') outcome = 'revocation-unconfirmed';
   }
-  return closed;
+  return outcome;
+}
+
+export async function verifyClosedSourceIssue(options) {
+  return await inspectClosedSourceIssue(options) === 'closed';
 }
 
 export async function finalizeAgentInvocation({ env = process.env, store, verifyClosed = verifyClosedSourceIssue } = {}) {

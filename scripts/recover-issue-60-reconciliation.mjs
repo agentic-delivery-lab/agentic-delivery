@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { neon } from '@neondatabase/serverless';
 import { createGithubAppJwt } from './lib/github-app.mjs';
 import { loadParticipantRegistry, participantForRepository } from './lib/participant-registry.mjs';
-import { verifyClosedSourceIssue } from './finalize-agent-invocation.mjs';
+import { inspectClosedSourceIssue } from './finalize-agent-invocation.mjs';
 import { MANIFEST_SHA256, verifyAbsentHistory } from './archive-issue-60-deliveries.mjs';
 
 export function validateRecoveryContext(env, mode) {
@@ -122,7 +122,7 @@ export async function inspectRecovery(sql, { includeUnlinked = false } = {}) {
 
 // Keep source identities out of Actions logs, including private repositories.
 // A failed read is unknown, and never evidence that an issue is open.
-export async function inspectUnlinkedSourceIssues(rows, env, verify = verifyClosedSourceIssue) {
+export async function inspectUnlinkedSourceIssues(rows, env, verify = inspectClosedSourceIssue) {
   if (!Array.isArray(rows) || rows.length > 20) throw new Error('Unlinked receipt inspection exceeds its bound.');
   const summaryKeys = ['guid', 'status', 'attempt_count', 'created_at', 'expires_at', 'total_unlinked',
     'source_attributed', 'queue_status', 'archived', 'observed'];
@@ -133,17 +133,21 @@ export async function inspectUnlinkedSourceIssues(rows, env, verify = verifyClos
       && !origin_repository.split('/').some(part => part === '.' || part === '..')
       && /^[1-9][0-9]*$/.test(origin_repository_id ?? '')
       && Number.isSafeInteger(source_issue_number) && source_issue_number > 0;
-    let closedVerified = false;
+    let outcome = 'invalid-identity';
     if (valid) {
       try {
-        closedVerified = await verify({
+        outcome = await verify({
           env, envelope: { source: { kind: 'issue' } },
           identity: { originRepository: origin_repository, originRepositoryId: origin_repository_id,
             sourceIssueNumber: source_issue_number },
         });
-      } catch { /* Unavailable readback remains unverified. */ }
+      } catch { outcome = 'source-unavailable'; }
     }
-    return { ...summarize(row), closed_verified: closedVerified === true };
+    const allowed = ['unsupported-source', 'invalid-identity', 'token-unavailable', 'repository-unavailable',
+      'repository-mismatch', 'issue-unavailable', 'issue-mismatch', 'pull-request', 'closed', 'open',
+      'revocation-unconfirmed', 'source-unavailable'];
+    if (!allowed.includes(outcome)) outcome = 'source-unavailable';
+    return { ...summarize(row), closed_verified: outcome === 'closed', source_readback: outcome };
   };
   // One batch leaves time for token revocation within the seven-minute job.
   const result = await Promise.all(rows.slice(0, 4).map(inspect));
