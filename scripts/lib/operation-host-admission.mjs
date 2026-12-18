@@ -20,6 +20,18 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const inside = (root, file) => file === root || file.startsWith(root === '/' ? '/' : root + path.sep);
 const canonical = file => typeof file === 'string' && path.isAbsolute(file) && path.resolve(file) === file;
 const hostHelpers = ['/usr/bin/python3', '/usr/bin/systemctl', '/usr/bin/systemd-run', '/usr/bin/env'];
+const admittedRuntimes = new WeakSet();
+export const isHostOperationRuntime = runtime => admittedRuntimes.has(runtime);
+function immutableCopy(value) {
+  const freeze = item => {
+    if (item && typeof item === 'object') {
+      for (const child of Object.values(item)) freeze(child);
+      Object.freeze(item);
+    }
+    return item;
+  };
+  return freeze(structuredClone(value));
+}
 
 // Linux reports per-mount read-only flags before the separator. Reject ambiguous
 // stacked mounts instead of assuming which one the kernel will resolve.
@@ -167,9 +179,13 @@ async function readAdmission(request) {
 // provision keys or mounts, or start a process. The host must provision both
 // independently signed records and immutable runtime before use.
 export async function createHostOperationRuntime({ store, scope, fence, actor, manifest, profileReference }) {
+  scope = immutableCopy(scope);
+  fence = immutableCopy(fence);
+  manifest = immutableCopy(manifest);
+  profileReference = immutableCopy(profileReference);
   const request = { scope, fence, actor, manifest };
   const admitted = await readAdmission(request);
-  return { store, scope, fence, manifest, profileReference, mode: admitted.mode,
+  const runtime = { store, scope, fence, manifest, profileReference, mode: admitted.mode,
     hostRoot: admitted.hostRoot, executionRoot: admitted.executionRoot, codexHome: admitted.codexHome,
     hostExecution: createHostExecution({ scope, fence, hostRoot: admitted.hostRoot, executionRoot: admitted.executionRoot,
       codexHome: admitted.codexHome, manifest, controllerRoot }),
@@ -183,4 +199,7 @@ export async function createHostOperationRuntime({ store, scope, fence, actor, m
       scope: currentScope, fence: currentFence, hostRoot: admitted.hostRoot, executionRoot: admitted.executionRoot,
     }),
   };
+  Object.freeze(runtime);
+  admittedRuntimes.add(runtime);
+  return runtime;
 }

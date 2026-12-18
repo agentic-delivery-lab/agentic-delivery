@@ -20,6 +20,7 @@ import { appConfiguration, githubAppTokenPermissions, GithubAppTokenProvider } f
 import { bodyDigest, unwrapRepositoryDispatchClientPayload } from './lib/agent-invocation.mjs';
 import { bindIssueMetadataConfig, githubGraphqlApi, readIssueControlPlane, setIssueFields, setIssueType, validateOrganizationIssueFields, SET_ISSUE_FIELDS_MUTATION, UPDATE_ISSUE_TYPE_MUTATION } from './lib/issue-field-api.mjs';
 import { DurableOperationSession } from './lib/operation-controller-session.mjs';
+import { isHostOperationRuntime } from './lib/operation-host-admission.mjs';
 import { codexCodeModeHostPath, verifyOperationRuntime } from './lib/operation-runtime-admission.mjs';
 import { issueMetadata, issueFieldMutation, validateFieldMutation } from './lib/issue-metadata.mjs';
 import { patternById, selectOrchestration } from './lib/orchestration-policy.mjs';
@@ -759,7 +760,7 @@ export async function deliver(env = process.env, dependencies = {}) {
     // An active participant or environment assertion cannot approve them.
     // Keep real Actions delivery held before identity allocation, credentials,
     // model startup or publication until that admission is implemented.
-    if (env.GITHUB_ACTIONS === 'true') {
+    if (env.GITHUB_ACTIONS === 'true' && !isHostOperationRuntime(dependencies.operationRuntime)) {
       throw Object.assign(new Error('Operation policy and durable/context/runtime bindings are not admitted for Actions delivery; preserve history for interactive operator admission.'), {
         code: 'OPERATION_ADMISSION_HOLD',
       });
@@ -944,6 +945,7 @@ export async function deliver(env = process.env, dependencies = {}) {
         assertSourceIssueIdentity(boundOrigin, nativeRepository, sourceIssue);
         const selected = await (dependencies.resolveStrategyContext ?? loadStrategyContext)({
           ...dependencies.authorityInputs, origin: boundOrigin, sourceIssue,
+          scratchRoot: isHostOperationRuntime(dependencies.operationRuntime) ? dependencies.operationRuntime.hostRoot : undefined,
         });
         strategyContextData(selected);
         strategyContextReference(selected);
