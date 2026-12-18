@@ -11,6 +11,9 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Report the GitHub HTTP status of bounded manual reconciliation requests
+  without exposing delivery identifiers.
+
 - Add an owner-only manual reconciliation mode with a one-redelivery limit
   and aggregate readback.
 

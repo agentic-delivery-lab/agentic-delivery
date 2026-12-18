@@ -23,7 +23,7 @@ export function validateManualCronOwner(env) {
     || env.CODEX_DELIVERY_APP_ID !== '5011055') throw new Error('Invalid manual cron owner.');
 }
 
-export function boundedCronFetch({ fetchImpl = fetch } = {}) {
+export function boundedCronFetch({ fetchImpl = fetch, onRedeliveryStatus = () => {} } = {}) {
   let posts = 0;
   return async (url, options = {}) => {
     const parsed = new URL(url);
@@ -36,8 +36,20 @@ export function boundedCronFetch({ fetchImpl = fetch } = {}) {
         || parsed.search || posts !== 0) throw new Error('Manual cron exceeded its one-redelivery limit.');
       posts += 1;
     }
-    return fetchImpl(url, { ...options, redirect: 'error' });
+    const result = await fetchImpl(url, { ...options, redirect: 'error' });
+    if (method === 'POST' && Number.isInteger(result.status)) onRedeliveryStatus(result.status);
+    return result;
   };
+}
+
+export function cronStatusReporter(write = line => console.log(line)) {
+  const statuses = [];
+  return { statuses, record(status) {
+    if (!Number.isInteger(status) || status < 100 || status > 599 || statuses.length) return;
+    statuses.push(status);
+    // Write immediately so a later reconciliation or readback failure cannot hide it.
+    write(JSON.stringify({ event: 'manual_cron_redelivery_status', http_status: status }));
+  } };
 }
 
 export function validateCanaryDelivery(delivery, { guid, deliveryId, registry, centralRepositoryId, now = Date.now() }) {
@@ -405,13 +417,15 @@ export async function followUp({ env = process.env, mode, guid, archiveDigest, s
     return typeof member === 'function' ? member.bind(target) : member;
   } }) : replayStore;
   const cronSecret = randomBytes(32).toString('hex');
+  const cronStatus = cronStatusReporter();
   const output = { statusCode: null, setHeader() {}, end(value) { this.body = JSON.parse(value); } };
   await reconcile({ req: { method: 'GET', headers: { authorization: `Bearer ${cronSecret}` } },
     res: output, env: { ...env, CRON_SECRET: cronSecret }, store: selectedStore,
-    fetchImpl: mode === 'cron_once' ? boundedCronFetch({ fetchImpl }) : boundedFetch({ fetchImpl, targetId }),
+    fetchImpl: mode === 'cron_once' ? boundedCronFetch({ fetchImpl,
+      onRedeliveryStatus: cronStatus.record }) : boundedFetch({ fetchImpl, targetId }),
     redeliveryLimit: targetId || mode === 'cron_once' ? 1 : 0 });
   if (output.statusCode !== 200 || (targetId && output.body.redelivery_requests !== 1)) throw new Error('The bounded reconciliation did not complete.');
-  return { mode, result: output.body,
+  return { mode, result: output.body, ...(mode === 'cron_once' ? { redelivery_http_statuses: cronStatus.statuses } : {}),
     after: mode === 'cron_once' ? await inspectRecoverySummary(client) : await inspectRecovery(client) };
 }
 

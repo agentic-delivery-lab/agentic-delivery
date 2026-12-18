@@ -229,7 +229,8 @@ The same reviewed-main operator workflow provides `reconciliation_followup`:
   It uses the existing App and database credentials. Only the
   owner can dispatch or rerun it. Each invocation permits at most one GitHub
   redelivery request and uses the normal durable cooldown and attempt limits.
-  It does not reset receipts. The output contains aggregate readback only.
+  It does not reset receipts. The output contains aggregate readback and the
+  GitHub HTTP status for the bounded request, without delivery identifiers.
   This tests the shared reconciler in Actions, not Vercel scheduling or hosting.
   Inspect each result before requesting another invocation.
 
