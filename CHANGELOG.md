@@ -11,6 +11,8 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Include read-only queue, archive and observation links in receipt inspection.
+
 - Report the GitHub HTTP status of bounded manual reconciliation requests
   without exposing delivery identifiers.
 

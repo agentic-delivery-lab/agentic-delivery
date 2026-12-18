@@ -90,7 +90,7 @@ export function boundedFetch({ fetchImpl = fetch, targetId = null } = {}) {
   };
 }
 
-export async function inspectRecovery(sql) {
+export async function inspectRecovery(sql, { includeUnlinked = false } = {}) {
   const rows = await sql.transaction([
     sql`SELECT count(*)::text AS count FROM public.webhook_redelivery_archive
       WHERE operator_evidence->>'manifest_sha256' = ${MANIFEST_SHA256}`,
@@ -101,8 +101,21 @@ export async function inspectRecovery(sql) {
       WHERE status <> 'completed' ORDER BY created_at LIMIT 20`,
     sql`SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.webhook_redelivery_requests'::regclass
       AND tgname = 'webhook_redelivery_archive_guard' AND tgenabled = 'O') AS archive_guard_enabled`,
+    ...(includeUnlinked ? [sql`SELECT split_part(c.replay_key, ':', 2) AS guid, c.status, c.attempt_count, c.created_at,
+      c.expires_at, (count(*) OVER ())::text AS total_unlinked,
+      c.origin_repository_id IS NOT NULL AS source_attributed,
+      (SELECT q.request_status FROM public.webhook_redelivery_requests q
+        WHERE q.delivery_guid = split_part(c.replay_key, ':', 2)) AS queue_status,
+      EXISTS (SELECT 1 FROM public.webhook_redelivery_archive a
+        WHERE a.delivery_guid = split_part(c.replay_key, ':', 2)) AS archived,
+      EXISTS (SELECT 1 FROM public.webhook_reconciler_observations o
+        WHERE o.delivery_guid = split_part(c.replay_key, ':', 2)) AS observed
+      FROM public.webhook_controller_receipts c
+      WHERE c.status <> 'completed' AND c.github_delivery_id IS NULL ORDER BY c.created_at LIMIT 20`] : []),
   ], { readOnly: true, isolationLevel: 'RepeatableRead', fetchOptions: { signal: AbortSignal.timeout(30000) } });
-  return { archived: rows[0][0]?.count, queue: rows[1], scan: rows[2], pending_receipts: rows[3], archive_guard_enabled: rows[4][0]?.archive_guard_enabled };
+  return { archived: rows[0][0]?.count, queue: rows[1], scan: rows[2], pending_receipts: rows[3],
+    archive_guard_enabled: rows[4][0]?.archive_guard_enabled,
+    ...(includeUnlinked ? { unlinked_receipts: rows[5] } : {}) };
 }
 
 export async function inspectRecoverySummary(sql) {
@@ -396,7 +409,7 @@ export async function followUp({ env = process.env, mode, guid, archiveDigest, s
   const databaseUrl = new URL(env.AGENTIC_DELIVERY_REPLAY_DATABASE_URL);
   databaseUrl.hostname = databaseUrl.hostname.replace('-pooler.', '.');
   const client = sql ?? neon(databaseUrl.toString());
-  if (mode === 'inspect') return { mode, ...await inspectRecovery(client) };
+  if (mode === 'inspect') return { mode, ...await inspectRecovery(client, { includeUnlinked: true }) };
   if (mode === 'inspect_summary') return { mode, ...await inspectRecoverySummary(client) };
   if (mode === 'inspect_exhausted') return { mode, ...await inspectExhaustedDeliveries(client, env, fetchImpl) };
   if (mode === 'inspect_mismatched_attempts') return { mode, ...await inspectMismatchedAttempts(client, env, fetchImpl) };
