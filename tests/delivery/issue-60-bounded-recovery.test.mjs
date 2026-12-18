@@ -128,17 +128,19 @@ test('ineligible or unavailable receipt preparation cannot create audit or reset
 
 test('independent recovery inspection uses a read-only repeatable snapshot and reports archive guard', async () => {
   const { sql, calls } = recordingSql();
-  sql.transaction = async (queries, options) => { assert.equal(options.readOnly, true); assert.equal(options.isolationLevel, 'RepeatableRead'); return [[{ count: '161' }], [], [], [], [{ archive_guard_enabled: true }]]; };
+  sql.transaction = async (queries, options) => { assert.equal(options.readOnly, true); assert.equal(options.isolationLevel, 'RepeatableRead'); return [[{ count: '161' }], [], [], [], [{ archive_guard_enabled: true }], []]; };
   const inspected = await inspectRecovery(sql);
   assert.equal(inspected.archived, '161');
   assert.equal(inspected.archive_guard_enabled, true);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
   assert.ok(calls.every((call) => call.statement.startsWith('SELECT')));
   const receipts = calls.find((call) => call.statement.includes('FROM public.webhook_controller_receipts c'));
   assert.match(receipts.statement, /source_attributed/);
   assert.match(receipts.statement, /webhook_redelivery_archive/);
   assert.match(receipts.statement, /webhook_reconciler_observations/);
   assert.match(receipts.statement, /webhook_redelivery_requests/);
+  assert.match(receipts.statement, /c\.github_delivery_id IS NULL/);
+  assert.deepEqual(inspected.unlinked_receipts, []);
 });
 
 test('receipt summary reports only aggregate recovery state from a read-only snapshot', async () => {
