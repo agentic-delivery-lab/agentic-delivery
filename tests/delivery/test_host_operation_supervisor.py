@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import os
@@ -14,6 +15,55 @@ MODULE = Path(__file__).resolve().parents[2] / "scripts/lib/host_operation_super
 spec = importlib.util.spec_from_file_location("host_operation_supervisor", MODULE)
 supervisor = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(supervisor)
+sandbox_spec = importlib.util.spec_from_file_location("host_operation_sandbox", MODULE.with_name("host_operation_sandbox.py"))
+sandbox = importlib.util.module_from_spec(sandbox_spec)
+sandbox_spec.loader.exec_module(sandbox)
+
+
+def evidence(path):
+    return {"path": str(path), "sha256": "0" * 64}
+
+
+def mount_evidence(path):
+    info = os.stat(path)
+    return {"roots": [str(path)], "entries": [{"path": str(path), "dev": str(info.st_dev), "ino": str(info.st_ino)}]}
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux file flags")
+class SandboxRuntimeIdentityTest(unittest.TestCase):
+    def test_exact_files_are_required_after_mounting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "runtime"
+            path.write_bytes(b"approved")
+            expected = {"path": str(path), "sha256": hashlib.sha256(b"approved").hexdigest()}
+            sandbox.verify_files([expected])
+            path.write_bytes(b"different mount")
+            for files in ([expected], [expected, expected], [], [{**expected, "sha256": "invalid"}]):
+                with self.assertRaises((ValueError, OSError)):
+                    sandbox.verify_files(files)
+
+    def test_symlink_cannot_replace_an_approved_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory).resolve() / "target"
+            target.write_bytes(b"approved")
+            link = target.with_name("link")
+            link.symlink_to(target)
+            with self.assertRaises((ValueError, OSError)):
+                sandbox.verify_files([{"path": str(link), "sha256": hashlib.sha256(b"approved").hexdigest()}])
+
+    def test_mount_identity_and_unexpected_nested_mounts_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            expected = mount_evidence(root)
+            sandbox.verify_mounts(expected)
+            expected["entries"][0]["ino"] = "0"
+            with self.assertRaises(ValueError):
+                sandbox.verify_mounts(expected)
+            expected = mount_evidence(root)
+            nested = root / "unexpected"
+            with patch.object(sandbox.Path, "read_text", return_value=f"1 0 0:1 / {nested} ro - tmpfs tmpfs ro"):
+                with self.assertRaises(ValueError):
+                    sandbox.verify_mounts(expected)
 
 
 class FakeHost:
@@ -106,12 +156,12 @@ class HostOperationSupervisorTest(unittest.TestCase):
         with self.assertRaises(supervisor.SupervisorHold):
             self.instance.launch_attached(self.operation, self.scope, self.fence,
                                           ["/usr/bin/cat"], 60, str(self.execution), {"CODEX_HOME": str(self.codex_home)},
-                                          ["/usr/bin/cat"], [str(self.execution / "workspace"), str(self.codex_home)], str(self.codex_home))
+                                          ["/usr/bin/cat"], [str(self.execution / "workspace"), str(self.codex_home)], str(self.codex_home), [evidence("/usr/bin/cat")], {})
         self.instance.record_token(self.operation, self.scope, self.fence, self.token)
         with self.assertRaises(supervisor.SupervisorHold):
             self.instance.launch_attached(self.operation, "b" * 64, self.fence,
                                           ["/usr/bin/cat"], 60, str(self.execution), {"CODEX_HOME": str(self.codex_home)},
-                                          ["/usr/bin/cat"], [str(self.execution / "workspace"), str(self.codex_home)], str(self.codex_home))
+                                          ["/usr/bin/cat"], [str(self.execution / "workspace"), str(self.codex_home)], str(self.codex_home), [evidence("/usr/bin/cat")], {})
         self.assertEqual(json.loads(self.journal().read_text())["state"], "ready")
 
     def test_attached_launch_rejects_broad_or_aliased_mounts(self):
@@ -123,13 +173,13 @@ class HostOperationSupervisorTest(unittest.TestCase):
             with self.assertRaises(supervisor.SupervisorHold):
                 self.instance.launch_attached(self.operation, self.scope, self.fence, ["/usr/bin/cat"], 60,
                                               str(self.execution), environment, ["/usr/bin/cat"], writable,
-                                              str(self.codex_home))
+                                              str(self.codex_home), [evidence("/usr/bin/cat")], {})
         self.assertEqual(json.loads(self.journal().read_text())["state"], "ready")
 
     @unittest.skipUnless(os.environ.get("ADL_TEST_SYSTEMD") == "1", "requires a local systemd user manager")
     def test_attached_systemd_protocol_and_settlement(self):
         script = """
-import importlib.util, json, sys
+import hashlib, importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location('supervisor', sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -139,7 +189,9 @@ host.prepare(*binding)
 host.record_token(*binding, 'ghs_' + 'a' * 36)
 result = host.launch_attached(*binding, ['/usr/bin/cat'], 30, sys.argv[3], {'CODEX_HOME': sys.argv[5]},
                               ['/usr/bin/cat', str(module.__file__ and __import__('pathlib').Path(module.__file__).parent)],
-                              [str(__import__('pathlib').Path(sys.argv[3]) / 'workspace'), sys.argv[5]], sys.argv[5])
+                              [str(__import__('pathlib').Path(sys.argv[3]) / 'workspace'), sys.argv[5]], sys.argv[5],
+                              [{'path': '/usr/bin/cat', 'sha256': hashlib.sha256(open('/usr/bin/cat', 'rb').read()).hexdigest()}],
+                              {'roots': ['/usr/bin/cat'], 'entries': [{'path': '/usr/bin/cat', 'dev': str(os.stat('/usr/bin/cat').st_dev), 'ino': str(os.stat('/usr/bin/cat').st_ino)}]})
 assert result == 0
 assert host.settle(*binding)['tokenRevocationConfirmed']
 """
@@ -149,6 +201,32 @@ assert host.settle(*binding)['tokenRevocationConfirmed']
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertEqual(result.stdout, b'{"id":1}\n')
 
+    @unittest.skipUnless(os.environ.get("ADL_TEST_SYSTEMD") == "1", "requires a local systemd user manager")
+    def test_attached_systemd_rejects_different_runtime(self):
+        script = """
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location('supervisor', sys.argv[1])
+module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+host = module.HostOperationSupervisor(sys.argv[2], sys.argv[3], revoke=lambda token: None)
+binding = (sys.argv[4], 'a' * 64, '123:1')
+host.prepare(*binding)
+host.record_token(*binding, 'ghs_' + 'a' * 36)
+try:
+    result = host.launch_attached(*binding, ['/usr/bin/cat'], 30, sys.argv[3], {'CODEX_HOME': sys.argv[5]},
+                                  ['/usr/bin/cat'], [sys.argv[3] + '/workspace', sys.argv[5]], sys.argv[5],
+                                  [{'path': '/usr/bin/cat', 'sha256': '0' * 64}],
+                                  {'roots': ['/usr/bin/cat'], 'entries': [{'path': '/usr/bin/cat', 'dev': str(os.stat('/usr/bin/cat').st_dev), 'ino': str(os.stat('/usr/bin/cat').st_ino)}]})
+    assert result != 0
+finally:
+    assert host.settle(*binding)['tokenRevocationConfirmed']
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", script, str(MODULE),
+                                 str(self.root / "mismatch-host"), str(self.execution), self.operation,
+                                 str(self.codex_home)], input=b"must not reach cat\n", capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(b"Host sandbox rejected: runtime", result.stderr)
+
     @unittest.skipUnless(os.environ.get("ADL_TEST_SYSTEMD") == "1" and os.environ.get("ADL_TEST_CODEX"),
                          "requires a local systemd user manager and Codex binary")
     def test_codex_inner_sandbox_without_model(self):
@@ -157,7 +235,7 @@ assert host.settle(*binding)['tokenRevocationConfirmed']
         secret = self.codex_home / "auth.json"
         secret.write_text("fixture-only")
         script = """
-import importlib.util, json, sys
+import hashlib, importlib.util, json, os, sys
 from pathlib import Path
 spec = importlib.util.spec_from_file_location('supervisor', sys.argv[1])
 module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
@@ -176,7 +254,9 @@ try:
         [codex, 'sandbox', '-C', workspace, '-P', 'delivery-edit', '-c', permissions, '--',
          '/usr/bin/sh', '-c', 'test ! -r "$1" && printf sandbox-ok > probe', 'sh', sys.argv[7]],
         30, workspace, {'PATH': '/usr/bin:/bin', 'HOME': workspace, 'CODEX_HOME': home, 'LANG': 'C.UTF-8'},
-        [str(Path(sys.argv[1]).parent), str(Path(codex).parents[1])], [workspace, home], home)
+        [str(Path(sys.argv[1]).parent), str(Path(codex).parents[1]), codex], [workspace, home], home,
+        [{'path': codex, 'sha256': hashlib.sha256(Path(codex).read_bytes()).hexdigest()}],
+        {'roots': [codex], 'entries': [{'path': codex, 'dev': str(os.stat(codex).st_dev), 'ino': str(os.stat(codex).st_ino)}]})
     assert result == 0, result
 finally:
     assert host.settle(*binding)['tokenRevocationConfirmed']

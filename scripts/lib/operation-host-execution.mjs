@@ -14,7 +14,7 @@ const supervisorEnvironment = () => ({
   XDG_RUNTIME_DIR: `/run/user/${process.getuid()}`, LC_ALL: 'C',
 });
 
-export function createHostExecution({ scope, fence, hostRoot, executionRoot, codexHome, manifest, controllerRoot }) {
+export function createHostExecution({ scope, fence, hostRoot, executionRoot, codexHome, manifest, controllerRoot, mountsEvidence }) {
   const binding = { hostRoot, executionRoot, operation: scope.operationId,
     scope: hostRecoveryScope(scope, fence), fence: fence.leaseToken };
   const executablePath = [...new Set([path.dirname(manifest.nodeExecutable.path),
@@ -60,8 +60,10 @@ export function createHostExecution({ scope, fence, hostRoot, executionRoot, cod
       child.stdio[3].on('error', () => {});
       child.stdio[3].end(JSON.stringify({ action: 'launch-attached', ...binding,
         command: [command, ...args], seconds: Math.min(1800, Math.ceil(remainingMs / 1000)),
-        cwd: options.cwd, environment, writablePaths, codexHome, readOnlyPaths: [...new Set([controllerRoot, manifest.nodeExecutable.path,
-          manifest.codexExecutable.path, ...manifest.runtimeFiles.map(file => file.path)])] }));
+        cwd: options.cwd, environment, writablePaths, codexHome, mountsEvidence, readOnlyPaths: [...new Set([controllerRoot, ...mountsEvidence.entries.map(item => item.path), manifest.nodeExecutable.path,
+          manifest.codexExecutable.path, ...manifest.runtimeFiles.map(file => file.path)])],
+        expectedFiles: [...new Map([manifest.nodeExecutable, manifest.codexExecutable, ...manifest.runtimeFiles]
+          .map(file => [file.path, file])).values()] }));
       return child;
     },
   };

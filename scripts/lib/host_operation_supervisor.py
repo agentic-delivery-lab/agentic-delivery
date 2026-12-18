@@ -109,7 +109,7 @@ class SystemdHost:
                    "--property=Restart=no", "--property=NoNewPrivileges=yes", f"--property=RuntimeMaxSec={seconds}",
                    "--", *command])
 
-    def start_attached(self, unit, description, command, seconds, cwd, environment, host_root, execution_root, writable_paths, read_only_paths):
+    def start_attached(self, unit, description, command, seconds, cwd, environment, host_root, execution_root, writable_paths, read_only_paths, expected_files, mounts_evidence):
         # --pipe connects only the service's protocol streams. Clear the
         # manager's inherited environment before starting the admitted binary.
         home = Path.home()
@@ -132,8 +132,10 @@ class SystemdHost:
                    "hidden": hidden,
                    "forbidden": [str(host_root / ".lock"), "/etc/agentic-delivery/runtime-authority/owner.pub",
                                  f"/run/user/{os.getuid()}/bus"],
-                   "readOnly": read_only_paths, "writable": writable_paths}
-        helper = str(Path(__file__).with_name("host_operation_sandbox.py").resolve())
+                   "readOnly": read_only_paths, "writable": writable_paths, "files": expected_files, "mounts": mounts_evidence}
+        # Read the verifier in the controller's namespace. The user manager
+        # may resolve the same pathname to a different file on the host.
+        helper = Path(__file__).with_name("host_operation_sandbox.py").read_text(encoding="utf-8")
         args = ["/usr/bin/systemd-run", "--user", "--quiet", "--pipe", "--wait", "--expand-environment=no",
                 f"--unit={unit}", f"--description={description}", "--slice=app.slice",
                 "--property=ExitType=cgroup", "--property=KillMode=control-group",
@@ -151,7 +153,7 @@ class SystemdHost:
                 f"--property=InaccessiblePaths=-{host_root} -/etc/agentic-delivery/runtime-authority -/run/user/{os.getuid()}",
                 f"--working-directory={cwd}", "--", "/usr/bin/env", "-i",
                 *[f"{key}={value}" for key, value in environment.items()],
-                "/usr/bin/python3", "-I", "-B", helper, json.dumps(sandbox, separators=(",", ":")), *command]
+                "/usr/bin/python3", "-I", "-B", "-c", helper, json.dumps(sandbox, separators=(",", ":")), *command]
         return subprocess.Popen(args, stdin=subprocess.PIPE, env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()),
                                            "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}", "LC_ALL": "C"})
 
@@ -299,7 +301,7 @@ class HostOperationSupervisor:
             record.update(state="running", invocation=observed["InvocationID"], group=observed["ControlGroup"])
             _save(path, record)
 
-    def launch_attached(self, operation, scope, fence, command, seconds, cwd, environment, read_only_paths, writable_paths, codex_home):
+    def launch_attached(self, operation, scope, fence, command, seconds, cwd, environment, read_only_paths, writable_paths, codex_home, expected_files, mounts_evidence):
         allowed = {"PATH", "HOME", "LANG", "CODEX_HOME"}
         if (not isinstance(command, list) or not command or not all(isinstance(s, str) and s and "\0" not in s for s in command)
                 or not Path(command[0]).is_absolute() or type(seconds) is not int or not 1 <= seconds <= 1800
@@ -309,6 +311,22 @@ class HostOperationSupervisor:
                 or not all(isinstance(p, str) and Path(p).is_absolute() and Path(p).resolve() == Path(p)
                            and not any(c.isspace() or c in "\\%" for c in p)
                            and p not in ("/", "/home", "/root", "/run", "/run/user") for p in read_only_paths)
+                or not isinstance(expected_files, list) or not 1 <= len(expected_files) <= 130
+                or not all(isinstance(f, dict) and set(f) == {"path", "sha256"}
+                           and isinstance(f["path"], str) and f["path"] in read_only_paths
+                           and isinstance(f["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", f["sha256"])
+                           for f in expected_files)
+                or len({f["path"] for f in expected_files}) != len(expected_files)
+                or command[0] not in {f["path"] for f in expected_files}
+                or not isinstance(mounts_evidence, dict) or set(mounts_evidence) != {"roots", "entries"}
+                or not isinstance(mounts_evidence["roots"], list) or not mounts_evidence["roots"]
+                or not isinstance(mounts_evidence["entries"], list) or not 1 <= len(mounts_evidence["entries"]) <= 1024
+                or not all(isinstance(e, dict) and set(e) == {"path", "dev", "ino"}
+                           and all(isinstance(v, str) for v in e.values()) and e["path"] in read_only_paths
+                           and e["dev"].isdigit() and e["ino"].isdigit() for e in mounts_evidence["entries"])
+                or not all(isinstance(r, str) and r in {e["path"] for e in mounts_evidence["entries"]}
+                           for r in mounts_evidence["roots"])
+                or not all(f["path"] in {e["path"] for e in mounts_evidence["entries"]} for f in expected_files)
                 or not isinstance(writable_paths, list) or not 1 <= len(writable_paths) <= 4
                 or not isinstance(codex_home, str) or not Path(codex_home).is_absolute()
                 or Path(codex_home).resolve() != Path(codex_home) or not Path(codex_home).is_dir()
@@ -332,7 +350,7 @@ class HostOperationSupervisor:
             record["state"] = "launching"
             _save(path, record)
             child = self.host.start_attached(record["unit"], "Agentic delivery " + record["nonce"],
-                                             command, seconds, cwd, environment, self.root, self.execution_root, writable_paths, read_only_paths)
+                                             command, seconds, cwd, environment, self.root, self.execution_root, writable_paths, read_only_paths, expected_files, mounts_evidence)
             # The journal remains in launching state if observation fails.
             # Recovery must identify the exact unit before revoking its token.
             deadline = time.monotonic() + 10
@@ -447,7 +465,7 @@ if __name__ == "__main__":
         action = request.get("action")
         base = {"action", "hostRoot", "executionRoot", "operation", "scope", "fence"}
         extra = {"prepare": set(), "record-token": {"token"}, "start": {"command", "seconds"},
-                 "settle": set(), "launch-attached": {"command", "seconds", "cwd", "environment", "readOnlyPaths", "writablePaths", "codexHome"}}
+                 "settle": set(), "launch-attached": {"command", "seconds", "cwd", "environment", "readOnlyPaths", "writablePaths", "codexHome", "expectedFiles", "mountsEvidence"}}
         if action not in extra or set(request) != base | extra[action]:
             _hold()
         if attached != (action == "launch-attached"):
@@ -464,7 +482,7 @@ if __name__ == "__main__":
             instance.start(*binding, request["command"], request["seconds"])
         elif action == "launch-attached":
             sys.exit(instance.launch_attached(*binding, request["command"], request["seconds"],
-                                              request["cwd"], request["environment"], request["readOnlyPaths"], request["writablePaths"], request["codexHome"]))
+                                              request["cwd"], request["environment"], request["readOnlyPaths"], request["writablePaths"], request["codexHome"], request["expectedFiles"], request["mountsEvidence"]))
         else:
             print(json.dumps(instance.settle(*binding), separators=(",", ":")))
     except Exception:

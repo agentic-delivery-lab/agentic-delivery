@@ -718,6 +718,10 @@ they do not authorize migration, alter that issue's scope, or close it.
 
 ### Fixed
 
+- Recheck approved runtime file hashes and mount identities inside the
+  supervised service before executing Codex when the systemd user manager
+  sees different mounts.
+
 - Settle skipped holds for independently verified closed source issues,
   avoiding repeated deliveries while keeping unresolved holds retryable.
 - Send GitHub App repository IDs as integers as required by the API.
