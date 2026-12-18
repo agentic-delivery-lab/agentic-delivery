@@ -9,12 +9,6 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed
-
-- Settle skipped holds for independently verified closed source issues,
-  avoiding repeated deliveries while keeping unresolved holds retryable.
-- Send GitHub App repository IDs as integers as required by the API.
-
 ### Added
 
 - Report the GitHub HTTP status of bounded manual reconciliation requests
@@ -715,6 +709,10 @@ they do not authorize migration, alter that issue's scope, or close it.
 - [Issue #48](https://github.com/agentic-delivery-lab/agentic-delivery/issues/48) aligns the invocation identity with the registered `Agentic Delivery Lab Invoker 7F3A` GitHub App name, slug, mention, and bot login across the actor catalog, code, tests, and agentic documentation.
 
 ### Fixed
+
+- Settle skipped holds for independently verified closed source issues,
+  avoiding repeated deliveries while keeping unresolved holds retryable.
+- Send GitHub App repository IDs as integers as required by the API.
 
 - Recover the operation identity and validate durable consumption before
   transferring the account execution owner. Bind the transfer to the recovered
