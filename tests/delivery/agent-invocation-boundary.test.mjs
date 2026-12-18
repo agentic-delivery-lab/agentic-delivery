@@ -807,6 +807,7 @@ test('central preflight rejects a tampered signed dispatch envelope', async (t) 
     installation_id: '163255060',
     repository_full_name: 'agentic-delivery-lab/agentic-delivery',
     dispatch_timestamp: dispatchTimestamp,
+    received_at: new Date(Number(dispatchTimestamp)).toISOString(),
   };
   const signed = { ...unsigned, dispatch_signature: dispatchEnvelopeSignature({ secret: 'dispatch-secret', envelope: unsigned }) };
   await writeFile(eventPath, JSON.stringify({
@@ -830,7 +831,13 @@ test('central preflight rejects a tampered signed dispatch envelope', async (t) 
     if (url.endsWith('/collaborators/sjefsharp/permission')) return response(200, { permission: 'write' });
     throw new Error(`Unexpected URL ${url}`);
   };
-  const accepted = await prepareAgentInvocation({ env, fetchImpl, now: () => Number(dispatchTimestamp) });
+  const { issueDispatchQueueAdmission } = await import('../../scripts/lib/dispatch-queue-admission.mjs');
+  const admission = issueDispatchQueueAdmission({ envelope: signed, secret: 'dispatch-secret',
+    runId: '123', attempt: '1', now: Number(dispatchTimestamp) });
+  const delayedNow = () => Number(dispatchTimestamp) + 600_000;
+  await assert.rejects(prepareAgentInvocation({ env, fetchImpl, now: delayedNow }), /stale/);
+  const accepted = await prepareAgentInvocation({ env: { ...env, DISPATCH_QUEUE_ADMISSION: admission,
+    GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1' }, fetchImpl, now: delayedNow });
   assert.equal(accepted.accepted, true);
   const tampered = JSON.parse(await readFile(eventPath, 'utf8'));
   const tamperedEnvelope = unwrapRepositoryDispatchClientPayload(tampered.client_payload);

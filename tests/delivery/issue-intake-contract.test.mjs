@@ -285,7 +285,11 @@ test('issue events invoke intake and only an authorized route invokes reusable d
   const controllerInstall = intakeSteps.find((step) => step.name === 'Install validated controller dependencies');
   assert.equal(trustedIntakeCheckout.with.path, 'trusted-intake');
   assert.equal(install['working-directory'], 'trusted-intake');
-  assert.equal(invocation['working-directory'], 'trusted-intake');
+  assert.equal(invocation['working-directory'], 'dispatch-boundary');
+  const queueAdmission = intakeWorkflow.jobs.authorize.steps.find(step => step.id === 'queue-admission');
+  assert.equal(queueAdmission['working-directory'], 'dispatch-boundary');
+  assert.equal(intakeWorkflow.jobs.authorize.outputs.queue_admission, '${{ steps.queue-admission.outputs.queue_admission }}');
+  assert.equal(invocation.env.DISPATCH_QUEUE_ADMISSION, '${{ needs.authorize.outputs.queue_admission }}');
   assert.equal(controllerCheckout.with.path, undefined);
   assert.equal(controllerInstall['working-directory'], '.');
   assert.match(controllerInstall.run, /pnpm install --frozen-lockfile --ignore-scripts/);

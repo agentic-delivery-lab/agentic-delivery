@@ -53,6 +53,7 @@ jobs:
       issues: read
     outputs:
       authorized: ${{ steps.authorize.outputs.authorized }}
+      queue_admission: ${{ steps.queue-admission.outputs.queue_admission }}
     steps:
       - name: Check out trusted authorization
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -92,6 +93,29 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_ACTOR: ${{ github.actor }}
         run: node trusted-intake/scripts/authorize-issue-event.mjs
+
+      # The caller provenance above restricts invocation to the controller's
+      # main-branch workflow. Admit the signed event before waiting for a runner.
+      - name: Check out the trusted workflow revision for dispatch admission
+        if: ${{ inputs.agent_invocation }}
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          path: dispatch-boundary
+          persist-credentials: false
+
+      - name: Install dispatch admission dependencies
+        if: ${{ inputs.agent_invocation }}
+        run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: dispatch-boundary
+
+      - name: Admit the signed dispatch before the self-hosted queue
+        id: queue-admission
+        if: ${{ inputs.agent_invocation }}
+        env:
+          CODEX_DELIVERY_DISPATCH_SECRET: ${{ secrets.CODEX_DELIVERY_DISPATCH_SECRET }}
+        run: node scripts/admit-dispatch-queue.mjs
+        working-directory: dispatch-boundary
 
   classify:
     needs: authorize
@@ -158,6 +182,11 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
         working-directory: trusted-intake
 
+      - name: Install dispatch reader dependencies
+        if: ${{ inputs.agent_invocation }}
+        run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: dispatch-boundary
+
       - name: Normalize the wrapped event for the pinned controller reader
         id: normalized-event
         if: ${{ inputs.agent_invocation }}
@@ -201,13 +230,14 @@ jobs:
           CODEX_DELIVERY_APP_PRIVATE_KEY: ${{ secrets.CODEX_DELIVERY_APP_PRIVATE_KEY }}
           CODEX_DELIVERY_APP_INSTALLATION_ID: ${{ vars.CODEX_DELIVERY_APP_INSTALLATION_ID }}
           CODEX_DELIVERY_DISPATCH_SECRET: ${{ secrets.CODEX_DELIVERY_DISPATCH_SECRET }}
+          DISPATCH_QUEUE_ADMISSION: ${{ needs.authorize.outputs.queue_admission }}
           AGENTIC_DELIVERY_REPLAY_DATABASE_URL: ${{ secrets.AGENTIC_DELIVERY_REPLAY_DATABASE_URL }}
           CONTROLLER_EVENT_PATH: ${{ steps.normalized-event.outputs.event_path || github.event_path }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           CODEX_DELIVERY_STATE_DIR: ${{ vars.CODEX_DELIVERY_STATE_DIR }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: GITHUB_EVENT_PATH="$CONTROLLER_EVENT_PATH" node scripts/prepare-agent-invocation.mjs
-        working-directory: trusted-intake
+        working-directory: dispatch-boundary
 
       - name: Install trusted workflow-revision receipt dependencies
         if: ${{ inputs.agent_invocation && steps.invocation.outputs.accepted == 'true' }}
