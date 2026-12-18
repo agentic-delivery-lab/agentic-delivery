@@ -134,6 +134,9 @@ export class GithubAppTokenProvider {
     if (narrowedIds.length === 0 && allowInstallationWide !== true) {
       throw new Error('A repository-scoped installation token is required; an installation-wide token needs an explicit non-production test opt-in.');
     }
+    if (narrowedIds.some(id => !Number.isSafeInteger(Number(id)))) {
+      throw new Error('GitHub repository IDs must be safe integers.');
+    }
     const requestedPermissions = permissions && typeof permissions === 'object' ? permissions : this.permissions;
     const cacheKey = `${narrowedIds.join(',')}|${JSON.stringify(requestedPermissions ?? {})}`;
     const cached = this.cachedTokens.get(cacheKey);
@@ -152,7 +155,7 @@ export class GithubAppTokenProvider {
     }
     if (!/^[1-9][0-9]*$/.test(String(installationId ?? ''))) throw new Error('GitHub App installation ID is invalid or unavailable.');
     const body = { permissions: requestedPermissions ?? {} };
-    if (narrowedIds.length > 0) body.repository_ids = narrowedIds;
+    if (narrowedIds.length > 0) body.repository_ids = narrowedIds.map(Number);
     const result = await this.request(`/app/installations/${installationId}/access_tokens`, 'POST', appJwt, body);
     if (typeof result?.token !== 'string' || !result.token || !Number.isFinite(Date.parse(result.expires_at))) throw new Error('GitHub App did not return a valid installation token and expiry.');
     this.issuedTokens.add(result.token);

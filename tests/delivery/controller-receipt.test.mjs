@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { generateKeyPairSync } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { finalizeAgentInvocation } from '../../scripts/finalize-agent-invocation.mjs';
+import { finalizeAgentInvocation, verifyClosedSourceIssue } from '../../scripts/finalize-agent-invocation.mjs';
 import { packRepositoryDispatchClientPayload } from '../../scripts/lib/agent-invocation.mjs';
 import {
   DEFAULT_CONTROLLER_MAX_ATTEMPTS,
@@ -22,6 +23,42 @@ const receiptIdentity = {
   workflowRunId: '38206400933',
   workflowRunAttempt: 2,
 };
+
+test('closed-source verification requires the exact repository and a closed non-PR issue', async () => {
+  assert.equal(await verifyClosedSourceIssue({ env: {}, envelope: invocationEvent(), identity: receiptIdentity }), false);
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const env = {
+    GITHUB_REPOSITORY: 'agentic-delivery-lab/agentic-delivery',
+    CODEX_DELIVERY_APP_ID: '123',
+    CODEX_DELIVERY_APP_INSTALLATION_ID: '456',
+    CODEX_DELIVERY_APP_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  };
+  for (const [repository, issue, revokeStatus, expected] of [
+    [{ id: receiptIdentity.originRepositoryId, full_name: receiptIdentity.originRepository }, { number: 11, state: 'closed' }, 204, true],
+    [{ id: receiptIdentity.originRepositoryId, full_name: receiptIdentity.originRepository }, { number: 11, state: 'open' }, 204, false],
+    [{ id: '999', full_name: receiptIdentity.originRepository }, { number: 11, state: 'closed' }, 204, false],
+    [{ id: receiptIdentity.originRepositoryId, full_name: receiptIdentity.originRepository }, { number: 11, state: 'closed', pull_request: {} }, 204, false],
+    [{ id: receiptIdentity.originRepositoryId, full_name: receiptIdentity.originRepository }, { number: 11, state: 'closed' }, 500, false],
+  ]) {
+    let revoked = false;
+    const fetchImpl = async (url, options) => {
+      if (url.endsWith('/access_tokens')) {
+        assert.deepEqual(JSON.parse(options.body), {
+          permissions: { issues: 'read', metadata: 'read' }, repository_ids: [Number(receiptIdentity.originRepositoryId)],
+        });
+        return Response.json({ token: 'fixture', expires_at: new Date(Date.now() + 600_000).toISOString() });
+      }
+      if (url.endsWith('/installation/token')) {
+        revoked = true;
+        return new Response(null, { status: revokeStatus });
+      }
+      if (url.endsWith('/issues/11')) return Response.json(issue);
+      return Response.json(repository);
+    };
+    assert.equal(await verifyClosedSourceIssue({ env, envelope: invocationEvent(), identity: receiptIdentity, fetchImpl }), expected);
+    assert.equal(revoked, true);
+  }
+});
 
 function invocationEvent(identity = receiptIdentity) {
   return {
@@ -234,6 +271,25 @@ test('a successful transport flag cannot complete a held or unknown route', asyn
     await store.claimController(receiptKey, { leaseToken: `${receiptIdentity.workflowRunId}:${receiptIdentity.workflowRunAttempt}` });
     assert.deepEqual(await finalizeAgentInvocation({ env: { ...finalizerEnv(eventPath, 'success'), INVOCATION_ROUTE: route }, store }), { status: 'retryable' });
     assert.equal((await store.controllerReceipt(receiptKey)).status, 'retryable');
+  }
+});
+
+test('only independently verified closed source issues settle a skipped hold', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'agentic-delivery-closed-finalize-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const eventPath = path.join(root, 'event.json');
+  await writeFile(eventPath, JSON.stringify({ client_payload: packRepositoryDispatchClientPayload(invocationEvent()) }));
+  for (const [classifiedAndSkipped, verified, expected] of [
+    ['true', true, 'completed'], ['true', false, 'retryable'], ['false', true, 'retryable'],
+  ]) {
+    const store = new InMemoryReplayStore();
+    await store.ensureControllerReceipt(receiptKey);
+    await store.claimController(receiptKey, { leaseToken: `${receiptIdentity.workflowRunId}:${receiptIdentity.workflowRunAttempt}` });
+    const env = { ...finalizerEnv(eventPath, 'failure'), INVOCATION_ROUTE: 'hold',
+      INVOCATION_CLASSIFIED_AND_SKIPPED: classifiedAndSkipped };
+    const result = await finalizeAgentInvocation({ env, store, verifyClosed: async () => verified });
+    assert.equal(result.status, expected);
+    assert.equal((await store.controllerReceipt(receiptKey)).status, expected);
   }
 });
 

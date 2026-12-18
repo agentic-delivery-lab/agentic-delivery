@@ -710,6 +710,10 @@ they do not authorize migration, alter that issue's scope, or close it.
 
 ### Fixed
 
+- Settle skipped holds for independently verified closed source issues,
+  avoiding repeated deliveries while keeping unresolved holds retryable.
+- Send GitHub App repository IDs as integers as required by the API.
+
 - Recover the operation identity and validate durable consumption before
   transferring the account execution owner. Bind the transfer to the recovered
   operation ID and the confirmed previous owner and segment.

@@ -11,10 +11,49 @@ import {
   replayKey,
 } from './lib/replay-protection.mjs';
 import { NeonReplayStore } from './lib/neon-replay-store.mjs';
+import { appConfiguration, GithubAppTokenProvider } from './lib/github-app.mjs';
 
 const completableRoutes = new Set(['refine', 'research', 'requirements', 'architecture', 'plan', 'implement', 'resume', 'validate', 'coordinate']);
 
-export async function finalizeAgentInvocation({ env = process.env, store } = {}) {
+// A closed source issue needs no delivery work. Verify the current GitHub
+// state independently of the pinned controller, which may be an older
+// revision. Never infer closure from the controller's derived lifecycle.
+export async function verifyClosedSourceIssue({ env, envelope, identity, fetchImpl = fetch }) {
+  if (!['issue', 'issue_comment'].includes(envelope.source?.kind)) return false;
+  let provider;
+  let closed = false;
+  try {
+    provider = new GithubAppTokenProvider({
+      repository: env.GITHUB_REPOSITORY,
+      ...appConfiguration(env),
+      permissions: { issues: 'read', metadata: 'read' },
+      fetchImpl,
+    });
+    const token = await provider.token({ repositoryIds: [identity.originRepositoryId] });
+    const get = async (route) => {
+      const response = await fetchImpl(`https://api.github.com${route}`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2026-03-10' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) throw new Error('Current source issue could not be verified.');
+      return response.json();
+    };
+    const repository = await get(`/repos/${identity.originRepository}`);
+    if (String(repository.id) !== identity.originRepositoryId
+      || repository.full_name !== identity.originRepository) return false;
+    const issue = await get(`/repos/${identity.originRepository}/issues/${identity.sourceIssueNumber}`);
+    closed = issue.number === identity.sourceIssueNumber && !issue.pull_request && issue.state === 'closed';
+  } catch {
+    return false;
+  } finally {
+    if (provider && !await provider.revoke()) closed = false;
+  }
+  return closed;
+}
+
+export async function finalizeAgentInvocation({ env = process.env, store, verifyClosed = verifyClosedSourceIssue } = {}) {
   if (!env.GITHUB_EVENT_PATH) throw new Error('Agent invocation finalization requires the GitHub event payload.');
   const envelope = unwrapRepositoryDispatchClientPayload(JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'))?.client_payload);
   const key = replayKey({ installationId: envelope?.installation_id, deliveryId: envelope?.delivery_id });
@@ -26,6 +65,12 @@ export async function finalizeAgentInvocation({ env = process.env, store } = {})
     : null);
   if (!activeStore) throw new Error('Agent invocation finalization requires the shared Neon replay database.');
   await activeStore.recordControllerIdentity(key, { leaseToken, identity });
+  if (env.INVOCATION_ROUTE === 'hold' && env.INVOCATION_CLASSIFIED_AND_SKIPPED === 'true'
+    && ['issue', 'issue_comment'].includes(envelope.source?.kind)
+    && await verifyClosed({ env, envelope, identity })) {
+    await activeStore.completeController(key, { leaseToken, identity });
+    return { status: 'completed' };
+  }
   if (env.INVOCATION_RESULT === 'success' && completableRoutes.has(env.INVOCATION_ROUTE)) {
     await activeStore.completeController(key, { leaseToken, identity });
     return { status: 'completed' };

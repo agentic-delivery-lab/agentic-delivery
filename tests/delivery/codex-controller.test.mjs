@@ -498,7 +498,7 @@ test('delivery mints an origin-scoped App token with the declared organization m
       contents: 'write', issues: 'write', pull_requests: 'write',
       issue_fields: 'read', issue_types: 'read',
     },
-    repository_ids: ['101'],
+    repository_ids: [101],
   }]);
 });
 
