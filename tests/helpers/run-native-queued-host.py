@@ -196,10 +196,11 @@ def main():
     if user.pw_uid == 0 or not Path(f"/run/user/{user.pw_uid}/bus").is_socket():
         raise SystemExit("Run as the signed-in, unprivileged user with a live systemd user session.")
     source = Path(__file__).resolve().parents[2]
-    commit = run("/usr/bin/git", "-c", "safe.directory=" + str(source), "-C", str(source),
-                 "rev-parse", "HEAD", capture=True).stdout.decode().strip()
-    if commit != sys.argv[1] or run("/usr/bin/git", "-c", "safe.directory=" + str(source), "-C", str(source),
-                                    "status", "--porcelain", "--untracked-files=no", capture=True).stdout:
+    git = ("/usr/bin/git", "-C", str(source))
+    unprivileged = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []}
+    commit = run(*git, "rev-parse", "HEAD", capture=True, **unprivileged).stdout.decode().strip()
+    if commit != sys.argv[1] or run(*git, "status", "--porcelain", "--untracked-files=no",
+                                    capture=True, **unprivileged).stdout:
         raise SystemExit("The test requires the exact committed source without tracked changes.")
     if not (source / "node_modules" / ".pnpm").is_dir():
         raise SystemExit("Install the checkout's frozen dependencies as your regular user first.")
@@ -225,8 +226,7 @@ def main():
         # pnpm's relative symlinks and is mounted read-only in the controller.
         archive = base / "controller.tar"
         with archive.open("wb") as stream:
-            run("/usr/bin/git", "-c", "safe.directory=" + str(source), "-C", str(source),
-                "archive", commit, stdout=stream)
+            run(*git, "archive", commit, stdout=stream, **unprivileged)
         controller.mkdir(mode=0o755)
         with tarfile.open(archive) as tar:
             tar.extractall(controller, filter="data")
@@ -263,7 +263,7 @@ def main():
                        "--setenv=ADL_NATIVE_QUEUED_ROOT=" + str(base),
                        "--setenv=AGENTIC_CONTROLLER_OPERATION_TEST_DATABASE_URL=" + database,
                        "--", "/usr/bin/node", "--import=./tests/helpers/queued-qualification-hooks.mjs",
-                       "--test", "--test-name-pattern=queued controller recovery uses the PostgreSQL ledger and host journal",
+                       "--test", "--test-reporter=tap", "--test-name-pattern=queued controller recovery uses the PostgreSQL ledger and host journal",
                        "tests/delivery/codex-controller.test.mjs"]
             result = run(*command, capture=True, timeout=495)
             output = result.stdout.decode()
