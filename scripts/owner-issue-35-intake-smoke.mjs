@@ -15,7 +15,7 @@ export const TARGET = Object.freeze({
 
 export function authorizeSmoke(env) {
   if (env.GITHUB_ACTIONS !== 'true' || env.SMOKE_EXECUTE !== 'true'
-    || env.GITHUB_REPOSITORY !== 'agentic-delivery-lab/agentic-delivery'
+    || env.GITHUB_REPOSITORY_ID !== '1358455028' || !env.GITHUB_REPOSITORY
     || env.GITHUB_EVENT_NAME !== env.SMOKE_EVENT || env.GITHUB_REF !== env.SMOKE_REF
     || env.GITHUB_ACTOR_ID !== env.SMOKE_ACTOR_ID || env.GITHUB_ACTOR !== env.SMOKE_ACTOR
     || env.GITHUB_RUN_ATTEMPT !== env.SMOKE_RUN_ATTEMPT || env.GITHUB_SHA !== env.SMOKE_SOURCE_SHA

@@ -5,7 +5,7 @@ import { authorizeSmoke, scopedFetch, TARGET } from '../../scripts/owner-issue-3
 import { parseRepositoryYaml } from '../../scripts/lib/yaml.mjs';
 
 const env = {
-  GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'agentic-delivery-lab/agentic-delivery',
+  GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY_ID: '1358455028', GITHUB_REPOSITORY: 'agentic-delivery-lab/agentic-delivery',
   GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main',
   GITHUB_ACTOR_ID: '14937399', GITHUB_ACTOR: 'owner', GITHUB_RUN_ATTEMPT: '1',
   GITHUB_SHA: 'a'.repeat(40), SMOKE_EXECUTE: 'true', SMOKE_EVENT: 'workflow_dispatch',
@@ -19,7 +19,7 @@ const env = {
 test('only the owner can dispatch once from main in the controller', () => {
   assert.doesNotThrow(() => authorizeSmoke(env));
   for (const [key, value] of Object.entries({
-    GITHUB_ACTIONS: 'false', GITHUB_REPOSITORY: 'other/repo', SMOKE_EXECUTE: 'false',
+    GITHUB_ACTIONS: 'false', GITHUB_REPOSITORY: '', GITHUB_REPOSITORY_ID: '1', SMOKE_EXECUTE: 'false',
     SMOKE_EVENT: 'issues', SMOKE_REF: 'refs/heads/other', SMOKE_ACTOR_ID: '1',
     SMOKE_TRIGGERING_ACTOR: 'other', SMOKE_REPOSITORY_ID: '1', SMOKE_RUN_ATTEMPT: '2',
     SMOKE_SOURCE_SHA: 'b'.repeat(40), CODEX_DELIVERY_APP_ID: '1',
