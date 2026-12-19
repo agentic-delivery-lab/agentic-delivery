@@ -246,10 +246,12 @@ test('issue events invoke intake and only an authorized route invokes reusable d
   assert.ok(readOnlyClassificationSummary);
   assert.equal(
     readOnlyClassificationSummary.if,
-    "${{ github.event_name == 'workflow_dispatch' && inputs.force_read_only && steps.intake.outcome == 'success' }}",
+    "${{ steps.intake-policy.outputs.read_only_run == 'true' && steps.intake.outcome == 'success' }}",
   );
   assert.deepEqual(readOnlyClassificationSummary.env, {
     CLASSIFIED_ROUTE: '${{ steps.intake.outputs.route }}',
+    CLASSIFIED_STATE: '${{ steps.intake.outputs.state }}',
+    SOURCE_ISSUE: '${{ steps.intake.outputs.issue }}',
     READ_ONLY_RUN: '${{ steps.intake-policy.outputs.read_only_run }}',
   });
   assert.ok(readOnlyClassificationSummary.run.includes("!/^[a-z][a-z0-9_-]{0,31}$/.test(route)"));

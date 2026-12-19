@@ -33,6 +33,8 @@ test('semantic routing uses a closed proposal schema and cleans its isolated run
   });
   assert.deepEqual(result, proposal);
   assert.equal(turnOptions.phase, 'route');
+  assert.match(turnOptions.prompt, /Propose the matching workType when the goal is clear/);
+  assert.match(turnOptions.prompt, /do not hold merely because the native type is missing/);
   assert.deepEqual(turnOptions.schema.properties.governance.items.enum, config.governance.map((item) => item.label));
   assert.deepEqual(Object.keys(turnOptions.schema.properties).sort(), [...turnOptions.schema.required].sort());
   assert.equal(Object.hasOwn(turnOptions.schema.properties, 'state'), false);

@@ -338,17 +338,22 @@ jobs:
         run: GITHUB_EVENT_PATH="$CONTROLLER_EVENT_PATH" GITHUB_EVENT_NAME="$CONTROLLER_EVENT_NAME" GITHUB_TRIGGERING_ACTOR="$CONTROLLER_TRIGGERING_ACTOR" node scripts/issue-intake.mjs
 
       - name: Summarize read-only issue classification
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.force_read_only && steps.intake.outcome == 'success' }}
+        if: ${{ steps.intake-policy.outputs.read_only_run == 'true' && steps.intake.outcome == 'success' }}
         env:
           CLASSIFIED_ROUTE: ${{ steps.intake.outputs.route }}
+          CLASSIFIED_STATE: ${{ steps.intake.outputs.state }}
+          SOURCE_ISSUE: ${{ steps.intake.outputs.issue }}
           READ_ONLY_RUN: ${{ steps.intake-policy.outputs.read_only_run }}
         run: |
           node --input-type=module <<'JS'
           import { appendFile } from 'node:fs/promises';
 
           const route = process.env.CLASSIFIED_ROUTE ?? '';
+          const state = process.env.CLASSIFIED_STATE ?? '';
+          const issue = process.env.SOURCE_ISSUE ?? '';
           const readOnlyRun = process.env.READ_ONLY_RUN ?? '';
-          if (!/^[a-z][a-z0-9_-]{0,31}$/.test(route) || readOnlyRun !== 'true') {
+          if (!/^[a-z][a-z0-9_-]{0,31}$/.test(route) || !/^[a-z][a-z0-9_-]{0,31}$/.test(state)
+              || !/^[1-9][0-9]*$/.test(issue) || readOnlyRun !== 'true') {
             throw new Error('The read-only classification result is invalid.');
           }
 
@@ -357,8 +362,11 @@ jobs:
           const summary = [
             '### Read-only issue classification',
             '',
+            `- Source issue: #${issue}`,
             `- Route: \`${route}\``,
+            `- State: \`${state}\``,
             `- Read-only run: \`${outcome.read_only_run}\``,
+            '- No issue fields or delivery operations were changed.',
             '',
           ].join('\n');
           await appendFile(process.env.GITHUB_STEP_SUMMARY, summary);

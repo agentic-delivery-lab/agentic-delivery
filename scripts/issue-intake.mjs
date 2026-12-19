@@ -453,10 +453,15 @@ export async function classifyAndRoute({
       return result;
     }
     try {
-      if (!readOnlyRun) await setIssueType({ graphql, issueId: issue.id, issueTypeId: nativeType.id });
+      if (!readOnlyRun) {
+        await setIssueType({ graphql, issueId: issue.id, issueTypeId: nativeType.id });
+        const observed = await readTrustedControlPlane(issueNumber);
+        if (observed.issueType?.id !== nativeType.id) throw new Error('Native issue type readback did not match.');
+        issue = { ...issue, ...observed, labels: issue.labels };
+      }
     } catch (error) {
       metadata.route = 'hold';
-      metadata.reasons = [...metadata.reasons, `Native issue type assignment was rejected; no lifecycle field mutation is authorized. ${String(error.message ?? error).slice(0, 400)}`];
+      metadata.reasons = [...metadata.reasons, `Native issue type assignment or readback could not be confirmed. The type may have changed; no lifecycle field mutation is authorized. ${String(error.message ?? error).slice(0, 400)}`];
       const result = resultFor(issue, metadata);
       await writeOutputs(result, env);
       return result;
@@ -469,9 +474,17 @@ export async function classifyAndRoute({
       fieldResult = readOnlyRun
         ? { changed: false, fields: metadata.targetFields, readOnlyRun: true }
         : await reconcileFields({ graphql, issue, config: effectiveConfig, classification: metadata });
+      if (!readOnlyRun && fieldResult.changed) {
+        const observed = await readTrustedControlPlane(issueNumber);
+        const actual = issueMetadata(observed, effectiveConfig);
+        if (!actual.fieldPresence?.lifecycleStage || !actual.fieldPresence?.readiness
+          || actual.lifecycleStage !== metadata.targetFields.lifecycle_stage || actual.readiness !== metadata.targetFields.readiness) {
+          throw new Error('Issue-field readback did not match the requested lifecycle stage and readiness.');
+        }
+      }
     } catch (error) {
       metadata.route = 'hold';
-      metadata.reasons = [...metadata.reasons, `Issue-field mutation was rejected; no delivery route is authorized. ${String(error.message ?? error).slice(0, 400)}`];
+      metadata.reasons = [...metadata.reasons, `Issue-field mutation or readback could not be confirmed. Fields may have changed; no delivery route is authorized. ${String(error.message ?? error).slice(0, 400)}`];
       const result = resultFor(issue, metadata);
       await writeOutputs(result, env);
       return result;

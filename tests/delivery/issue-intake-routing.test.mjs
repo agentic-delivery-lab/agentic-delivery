@@ -737,3 +737,69 @@ for (const scenario of [
     if (scenario.stage !== 'conversation-read') assert.match(outward, /governance/);
   });
 }
+
+async function runUntypedReadbackFixture(mismatch = null) {
+  const fixture = apiFixture({ state: 'open', title: 'Deliver routing', body: 'Implement the approved routing plan.', labels: [] });
+  const fields = ['lifecycle_stage', 'readiness'].map((key) => ({
+    id: config.fields[key].id, name: config.fields[key].name, dataType: 'SINGLE_SELECT',
+    options: config.fields[key].options.map(({ id, name }) => ({ id, name })),
+  }));
+  const types = config.issue_types.map((type) => ({
+    id: 'IT_' + type.id, name: type.native_name, isEnabled: true, pinnedFields: fields,
+  }));
+  let issueType = null;
+  let values = [];
+  const operations = [];
+  const graphql = async (query, variables) => {
+    if (query.includes('mutation UpdateIssueType')) {
+      operations.push('assign-type');
+      if (mismatch !== 'type') issueType = types.find((type) => type.id === variables.input.issueTypeId);
+      return { updateIssueIssueType: { issue: { id: 'I_17', issueType } } };
+    }
+    if (query.includes('mutation SetIssueFields')) {
+      operations.push('set-fields');
+      if (mismatch !== 'fields') values = variables.input.issueFields.map(({ fieldId, singleSelectOptionId }) => {
+        const field = fields.find((candidate) => candidate.id === fieldId);
+        const option = field.options.find((candidate) => candidate.id === singleSelectOptionId);
+        return { field, optionId: option.id, value: option.name, name: option.name };
+      });
+      return { setIssueFieldValue: { issue: { id: 'I_17' } } };
+    }
+    operations.push('read');
+    return {
+      repository: { issue: { id: 'I_17', number: 17, state: 'OPEN', issueType, issueFieldValues: { nodes: values }, parent: null, subIssues: { nodes: [] } } },
+      organization: { issueTypes: { nodes: types }, issueFields: { nodes: fields }, pinnedIssueFields: { nodes: fields } },
+    };
+  };
+  const result = await classifyAndRoute({
+    env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '17', GH_TOKEN: 'token', GITHUB_ACTOR: 'maintainer', GITHUB_EVENT_NAME: 'issues' },
+    event: { action: 'opened', issue: { number: 17 } },
+    fetchImpl: fixture.fetchImpl, graphqlImpl: graphql, config,
+    reasonRoute: modelRoute('plan', 'task', 'ready-for-plan'),
+  });
+  return { result, operations, issueType, values };
+}
+
+test('assigns an untyped issue and verifies native type before writing and verifying lifecycle fields', async () => {
+  const { result, operations, issueType, values } = await runUntypedReadbackFixture();
+  assert.equal(result.route, 'plan', JSON.stringify(result.metadata.reasons));
+  assert.deepEqual(operations, ['read', 'assign-type', 'read', 'set-fields', 'read']);
+  assert.equal(issueType.id, 'IT_task');
+  assert.equal(values.length, 2);
+});
+
+test('holds before field writes when native type readback is uncertain', async () => {
+  const { result, operations } = await runUntypedReadbackFixture('type');
+  assert.equal(result.route, 'hold');
+  assert.deepEqual(operations, ['read', 'assign-type', 'read']);
+  assert.match(result.metadata.reasons.join(' '), /readback did not match/i);
+  assert.match(result.metadata.reasons.join(' '), /type may have changed/i);
+});
+
+test('holds delivery when field readback is uncertain', async () => {
+  const { result, operations } = await runUntypedReadbackFixture('fields');
+  assert.equal(result.route, 'hold');
+  assert.deepEqual(operations, ['read', 'assign-type', 'read', 'set-fields', 'read']);
+  assert.match(result.metadata.reasons.join(' '), /readback did not match/i);
+  assert.match(result.metadata.reasons.join(' '), /fields may have changed/i);
+});

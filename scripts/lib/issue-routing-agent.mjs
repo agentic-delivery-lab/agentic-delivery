@@ -127,7 +127,8 @@ export async function reasonIssueRouting({
       prompt: [
         `Read the routing evidence at ${bundle}.`,
         'Decide whether the event should hold, refine, research, define requirements, analyze an architecture decision, plan, implement from an existing plan, resume the exact saved work, validate independently, or coordinate child work.',
-        'An untyped or blank issue can enter refinement without a work type; propose workType null until the goal has been clarified.',
+        'Classify an untyped issue from its stated need and desired outcome using the approved issue types. Propose the matching workType when the goal is clear, even if GitHub has no type yet. The controller will validate and assign it.',
+        'Only propose workType null for refinement when the goal is genuinely too unclear to select an approved type. Ask a focused question that can resolve the ambiguity; do not hold merely because the native type is missing.',
         'A clear authorization to continue can use any wording. A question, objection, scope change, stop request, or unrelated comment must not be treated as authorization merely because it contains a familiar word.',
         'Propose the complete issue type, lifecycle stage, readiness value, governance-label set, and orchestration pattern. The controller will reject unknown metadata, capabilities, profiles, and illegal transitions.',
         'Keep summary and message short and actionable. Leave message empty when no human-facing notice is needed.',

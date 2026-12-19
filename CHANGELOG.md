@@ -9,6 +9,11 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Propose a native type for clear untyped issues and verify the saved type
+  and lifecycle fields before authorizing subsequent delivery.
+
 ### Added
 
 - Report bounded source-read outcomes for unlinked receipts without exposing
