@@ -1,0 +1,83 @@
+name: owner-issue-35-intake-smoke
+
+# agentic-primitive: {"id":"owner-issue-35-intake-smoke-workflow","kind":"workflow","enforcement":"deterministic","adrs":["ADR-0018"],"domains":["agentic-delivery-control-plane"]}
+on:
+  workflow_dispatch:
+    inputs:
+      execute:
+        description: Run the single authorized Architecture issue intake write smoke
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: owner-issue-35-intake-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.execute == true &&
+      github.repository_id == '1358455028' && github.actor_id == '14937399' &&
+      github.triggering_actor == github.actor && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, omarchy]
+    timeout-minutes: 20
+    env:
+      HOME: /var/lib/github-runner
+      CODEX_HOME: /var/lib/github-runner/.codex
+    steps:
+      - name: Check out the trusted smoke implementation
+        uses: actions/checkout@fbc6f3992d4b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          path: bootstrap
+          persist-credentials: false
+
+      - name: Check out the exact authorized controller
+        uses: actions/checkout@fbc6f3992d4b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: f36bd38fef6ea2b257ef2332a7965643a89002b5
+          path: controller
+          persist-credentials: false
+
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@84cb39b217b10273981911c288cd62326dc7c6d2 # v2
+        with:
+          runtime: node@24
+          install: false
+          package-json-file: controller/package.json
+
+      - name: Install pinned controller dependencies
+        working-directory: controller
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Set up pinned Codex CLI
+        working-directory: controller
+        run: node scripts/setup-runner-codex.mjs
+
+      - name: Mask organization issue-field bindings
+        env:
+          ISSUE_FIELD_BINDINGS_JSON: ${{ secrets.ISSUE_FIELD_BINDINGS_JSON }}
+        run: node bootstrap/scripts/mask-issue-field-bindings.mjs
+
+      - name: Run bounded issue intake and verify readback
+        env:
+          SMOKE_EXECUTE: ${{ inputs.execute }}
+          SMOKE_ACTOR_ID: ${{ github.actor_id }}
+          SMOKE_ACTOR: ${{ github.actor }}
+          SMOKE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          SMOKE_REF: ${{ github.ref }}
+          SMOKE_EVENT: ${{ github.event_name }}
+          SMOKE_REPOSITORY_ID: ${{ github.repository_id }}
+          SMOKE_RUN_ATTEMPT: ${{ github.run_attempt }}
+          SMOKE_SOURCE_SHA: ${{ github.sha }}
+          CODEX_DELIVERY_APP_ID: ${{ vars.CODEX_DELIVERY_APP_ID }}
+          CODEX_DELIVERY_APP_INSTALLATION_ID: ${{ vars.CODEX_DELIVERY_APP_INSTALLATION_ID }}
+          CODEX_DELIVERY_APP_PRIVATE_KEY: ${{ secrets.CODEX_DELIVERY_APP_PRIVATE_KEY }}
+          ISSUE_FIELD_BINDINGS_JSON: ${{ secrets.ISSUE_FIELD_BINDINGS_JSON }}
+          CODEX_MCP_SERVERS: ${{ vars.CODEX_MCP_SERVERS }}
+        run: node bootstrap/scripts/owner-issue-35-intake-smoke.mjs
