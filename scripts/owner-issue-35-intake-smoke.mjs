@@ -90,7 +90,19 @@ async function main(env = process.env) {
     || participant.mode !== 'shadow' || participant.controller?.commit !== TARGET.controller) {
     throw new Error('The reviewed registry must retain the exact shadow participant and controller pin.');
   }
-  const fetchImpl = scopedFetch();
+  const scopedRequest = scopedFetch();
+  const issuedTokens = new Set();
+  const fetchImpl = async (url, options = {}) => {
+    const response = await scopedRequest(url, options);
+    if (response.ok && String(url).endsWith('/access_tokens')) {
+      const body = await response.clone().json();
+      if (body.token) issuedTokens.add(body.token);
+    }
+    if (response.ok && String(url) === 'https://api.github.com/installation/token' && options.method === 'DELETE') {
+      issuedTokens.delete(String(options.headers?.Authorization ?? '').replace(/^Bearer /, ''));
+    }
+    return response;
+  };
   const provider = new app.GithubAppTokenProvider({
     repository: env.GITHUB_REPOSITORY, ...app.appConfiguration(env),
     permissions: app.githubAppTokenPermissions('activeIntake'), fetchImpl,
@@ -135,7 +147,16 @@ async function main(env = process.env) {
     }
     console.log(`Issue #35 intake readback confirmed: type=${actual.issueType.id}, stage=${actual.lifecycleStage}, readiness=${actual.readiness}; no delivery job started.`);
   } finally {
-    if (!await provider.revoke()) throw new Error('App token revocation could not be confirmed.');
+    let revoked = await provider.revoke();
+    for (const token of issuedTokens) {
+      try {
+        const response = await fetchImpl('https://api.github.com/installation/token', {
+          method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000),
+        });
+        if (!response.ok) revoked = false;
+      } catch { revoked = false; }
+    }
+    if (!revoked) throw new Error('App token revocation could not be confirmed.');
   }
 }
 
