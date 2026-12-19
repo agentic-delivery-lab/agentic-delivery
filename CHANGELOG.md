@@ -9,11 +9,6 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed
-
-- Propose a native type for clear untyped issues and verify the saved type
-  and lifecycle fields before authorizing subsequent delivery.
-
 ### Added
 
 - Report bounded source-read outcomes for unlinked receipts without exposing
@@ -722,6 +717,9 @@ they do not authorize migration, alter that issue's scope, or close it.
 - [Issue #48](https://github.com/agentic-delivery-lab/agentic-delivery/issues/48) aligns the invocation identity with the registered `Agentic Delivery Lab Invoker 7F3A` GitHub App name, slug, mention, and bot login across the actor catalog, code, tests, and agentic documentation.
 
 ### Fixed
+
+- Propose a native type for clear untyped issues and verify the saved type
+  and lifecycle fields before authorizing subsequent delivery.
 
 - Recheck approved runtime file hashes and mount identities inside the
   supervised service before executing Codex when the systemd user manager
