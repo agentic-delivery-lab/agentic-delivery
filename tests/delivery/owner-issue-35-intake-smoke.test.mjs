@@ -52,6 +52,9 @@ test('GitHub access is confined to the designated issue and installation', async
 test('the temporary workflow runs only the pinned intake on the dedicated runner', async () => {
   const workflow = parseRepositoryYaml(await readFile(new URL('../../.github/workflows/owner-issue-35-intake-smoke.yml', import.meta.url), 'utf8'));
   const job = workflow.jobs.smoke;
+  for (const step of job.steps.filter((step) => step.uses)) {
+    assert.match(step.uses, /@[0-9a-f]{40}$/);
+  }
   assert.deepEqual(job['runs-on'], ['self-hosted', 'linux', 'x64', 'omarchy']);
   assert.match(job.if, /github\.actor_id == '14937399'/);
   assert.match(job.if, /github\.run_attempt == '1'/);

@@ -31,14 +31,14 @@ jobs:
       CODEX_HOME: /var/lib/github-runner/.codex
     steps:
       - name: Check out the trusted smoke implementation
-        uses: actions/checkout@fbc6f3992d4b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
           path: bootstrap
           persist-credentials: false
 
       - name: Check out the exact authorized controller
-        uses: actions/checkout@fbc6f3992d4b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: f36bd38fef6ea2b257ef2332a7965643a89002b5
           path: controller
