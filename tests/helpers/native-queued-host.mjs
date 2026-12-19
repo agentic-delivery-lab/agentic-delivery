@@ -2,11 +2,15 @@
 // the filesystem sandbox and ledger are exercised through their real entry points.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { readFile, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import path from 'node:path';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
 
 export async function nativeQueuedHost() {
   const root = await realpath(process.env.ADL_NATIVE_QUEUED_ROOT);
@@ -75,10 +79,38 @@ export async function nativeQueuedHost() {
         let diagnostic = '';
         child.stderr.setEncoding('utf8').on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-2000); });
         let stopped = false;
+        const then = request;
+        const journalPath = path.join(hostRoot, then.scope.operationId + '-'
+          + then.fence.leaseToken.replace(':', '-') + '.json');
+        const observe = async () => {
+          const record = JSON.parse(await readFile(journalPath, 'utf8'));
+          assert.match(record.unit, /^adl-operation-[0-9a-f]{64}\.service$/);
+          const properties = 'Id,LoadState,ActiveState,SubState,InvocationID,ControlGroup,Transient,KillMode,Slice,ExitType';
+          const env = { PATH:'/usr/bin:/bin', HOME:fixtureRoot,
+            XDG_RUNTIME_DIR:'/run/user/' + process.getuid(), LC_ALL:'C' };
+          const observations = await Promise.allSettled([
+            exec('/usr/bin/systemctl', ['--user', 'show', record.unit, '--property=' + properties], { env, timeout:3000 }),
+            exec('/usr/bin/systemctl', ['--user', 'show', 'app.slice', '--property=ControlGroup'], { env, timeout:3000 }),
+          ]);
+          return { journalState:record.state, unit:record.unit, observations:observations.map(item =>
+            item.status === 'fulfilled' ? item.value.stdout.trim() : { exit:item.reason.code, stderr:item.reason.stderr }) };
+        };
+        let observed;
+        const timer = setTimeout(() => {
+          observed = observe().catch(error => ({ observationFailed:error.message }));
+        }, 800);
+        timer.unref();
+        const report = async (stage, code) => {
+          const host = observed ? await observed : await observe().catch(error => ({ observationFailed:error.message }));
+          console.error('ADL105_HOST_FAILURE ' + JSON.stringify({
+            stage, code, fence:then.fence.leaseToken, diagnostic, host,
+          }));
+        };
         const command = async name => {
           assert.equal(stopped, false);
           child.stdin.write(name + '\n');
           const response = await output.next();
+          if (response.value !== name) await report(name);
           assert.equal(response.value, name, diagnostic);
         };
         active = command;
@@ -90,7 +122,9 @@ export async function nativeQueuedHost() {
             stopped = true;
             child.stdin.end();
             const [code] = await ended;
+            clearTimeout(timer);
             stdout.close();
+            if (code !== 0) await report('close', code);
             assert.equal(code, 0, diagnostic);
           },
         };
