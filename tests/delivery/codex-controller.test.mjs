@@ -2152,3 +2152,156 @@ else:
     await db.databaseQuery('DELETE FROM public.webhook_controller_receipts WHERE replay_key=$1', [replayKey]);
   }
 });
+
+test('queued controller recovery uses the PostgreSQL ledger and host journal', {
+  skip: !(process.env.AGENTIC_CONTROLLER_OPERATION_TEST_DATABASE_URL || process.env.AGENTIC_CONTROLLER_OPERATION_TEST_SOCKET) || process.platform !== 'linux' || !process.env.ADL_QUEUED_FIXTURE_HOOKS,
+}, async (t) => {
+  const { operationTestDatabase } = await import('../helpers/operation-postgres.mjs');
+  const { OperationBudgetStore } = await import('../../scripts/lib/operation-budget-store.mjs');
+  const { NeonReplayStore } = await import('../../scripts/lib/neon-replay-store.mjs');
+  const { hostRecoveryScope, confirmHostExecutionShutdown } = await import('../../scripts/lib/operation-host-recovery.mjs');
+  const { fileURLToPath } = await import('node:url');
+  const db = operationTestDatabase({ databaseUrl: process.env.AGENTIC_CONTROLLER_OPERATION_TEST_DATABASE_URL,
+    socket: process.env.AGENTIC_CONTROLLER_OPERATION_TEST_SOCKET });
+  await db.migrateBudgetFixture();
+  const f = await fixture(t);
+  const controllerCommit = (await exec('git', ['-C', path.resolve(import.meta.dirname, '../..'), 'rev-parse', 'HEAD'])).stdout.trim();
+  const context = contextFixture({ repository:'fixture/repo', repositoryId:101, issueNumber:7, issueNodeId:'I_7' });
+  const scope = { operationId:randomUUID(), repositoryId:'101', issue:7, controllerCommit,
+    policySha256:currentOperationPolicyReference().sha256, contextSha256:context.sha256 };
+  const profileReference = await f.validationProfileReference();
+  const admission = await fixtureRuntimeAdmission(scope, profileReference);
+  const store = new OperationBudgetStore({ client:db.client });
+  const receipts = new NeonReplayStore({ client:db.client });
+  const deliveryId = randomUUID();
+  const replayKey = 'unknown:' + deliveryId;
+  const fence = run => ({ replayKey, leaseToken:run + ':1', workflowRunId:String(run), workflowRunAttempt:1 });
+  const identity = owner => ({ originRepository:'fixture/repo', originRepositoryId:'101', sourceIssueNumber:7,
+    controllerCommit, workflowRunId:owner.workflowRunId, workflowRunAttempt:1 });
+  const hostRoot = path.join(f.root, 'host-journal');
+  const executionRoot = path.join(f.root, 'execution');
+  await mkdir(executionRoot);
+  const supervisor = fileURLToPath(new URL('../../scripts/lib/host_operation_supervisor.py', import.meta.url));
+  // The host journal is real. Only GitHub token revocation is substituted.
+  const journal = async (action, owner) => {
+    await exec('/usr/bin/python3', ['-I', '-B', '-c', `
+import importlib.util,sys
+s=importlib.util.spec_from_file_location('supervisor',sys.argv[1])
+m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+h=m.HostOperationSupervisor(sys.argv[2],sys.argv[3],revoke=lambda token: None)
+action,operation,scope,fence=sys.argv[4:]
+if action=='prepare':
+ h.prepare(operation,scope,fence)
+ h.record_token(operation,scope,fence,'ghs_'+'a'*36)
+else:
+ h.settle(operation,scope,fence)
+`, supervisor, hostRoot, executionRoot, action, scope.operationId, hostRecoveryScope(scope, owner), owner.leaseToken]);
+  };
+  const admit = async owner => {
+    await receipts.ensureControllerReceipt(replayKey);
+    assert.equal((await receipts.claimController(replayKey, { leaseToken:owner.leaseToken })).status, 'claimed');
+    await receipts.recordControllerIdentity(replayKey, { leaseToken:owner.leaseToken, identity:identity(owner) });
+    await journal('prepare', owner);
+  };
+  const { dispatchEnvelopeSignature, packRepositoryDispatchClientPayload, bodyDigest } = await import('../../scripts/lib/agent-invocation.mjs');
+  const { deliverQueuedOperation } = await import('../../scripts/queued-operation-delivery.mjs');
+  appCredentials(f);
+  const originalFetch = f.dependencies.fetch;
+  f.dependencies.fetch = (url, options) => url.endsWith('/issues/comments/211')
+    ? Promise.resolve(new Response(JSON.stringify({ body:'continue', user:{login:'maintainer',type:'User'} }), {status:200}))
+    : originalFetch(url, options);
+  Object.assign(f.env, { GITHUB_ACTIONS:'true', ORIGIN_REPOSITORY:'fixture/repo', ORIGIN_REPOSITORY_ID:'101',
+    CONTROLLER_COMMIT:controllerCommit, INVOCATION_AUTHORIZED:'true', INVOCATION_ACTOR:'maintainer',
+    INVOCATION_DELIVERY_ID:deliveryId, INVOCATION_BODY_DIGEST:'fixture-digest', CODEX_DELIVERY_DISPATCH_SECRET:'fixture-secret' });
+  globalThis.adlFixtureProfile = f.dependencies.resolveValidationProfile;
+  globalThis.adlFixtureDeliver = (env, options) => deliver(env, { ...f.dependencies, ...options });
+  // Exercise the real signature verifier with independently generated fixture keys.
+  const ownerKeys = generateKeyPairSync('ed25519'), hostKeys = generateKeyPairSync('ed25519');
+  const { sign } = await import('node:crypto');
+  const { verifySignedHostAdmission } = await import('../../scripts/lib/operation-host-admission.mjs');
+  const signed = (doc, key) => {
+    const bytes = Buffer.from(JSON.stringify(doc));
+    return { payload:bytes.toString('base64'), signature:sign(null, bytes, key).toString('base64') };
+  };
+  const { realpath } = await import('node:fs/promises');
+  const helperPaths = await Promise.all(['/usr/bin/python3','/usr/bin/systemctl','/usr/bin/systemd-run','/usr/bin/env'].map(p => realpath(p)));
+  for (const path of helperPaths) {
+    const { stdout } = await exec('sha256sum', [path]);
+    admission.manifest.runtimeFiles.push({ path, sha256:stdout.split(' ')[0] });
+  }
+  const { operationRuntimeDigest } = await import('../../scripts/lib/operation-runtime-admission.mjs');
+  scope.runtimeSha256 = operationRuntimeDigest(admission.manifest);
+  const approved = { schemaVersion:1, manifest:admission.manifest, immutableRoots:['/'], closureComplete:true, expiresAt:Date.now()+600000 };
+  let mode = 'new';
+  globalThis.adlFixtureAdmission = async ({ scope:s, fence:owner, actor, manifest }) => {
+    const attestation = { schemaVersion:1, scope:s, fence:owner, actor, runtimeSha256:s.runtimeSha256,
+      ownerApprovalSha256:createHash('sha256').update(JSON.stringify(approved)).digest('hex'),
+      mode, hostRoot, executionRoot, codexHome:path.join(f.root,'codex-home'),
+      isolationVerified:true, immutableVerified:true, expiresAt:approved.expiresAt };
+    const result = verifySignedHostAdmission({ scope:s, fence:owner, actor, manifest,
+      ownerEnvelope:signed(approved,ownerKeys.privateKey), hostEnvelope:signed(attestation,hostKeys.privateKey),
+      ownerKey:ownerKeys.publicKey.export({type:'spki',format:'pem'}), hostKey:hostKeys.publicKey.export({type:'spki',format:'pem'}), now:Date.now(), requiredHelpers:helperPaths,
+      immutableRootsVerified:() => true });
+    return { ...result, mountsEvidence:{} };
+  };
+  globalThis.adlFixtureShutdown = async ({ scope:s, fence:owner }) => {
+    await journal('settle', owner);
+    return confirmHostExecutionShutdown({ scope:s, fence:owner, hostRoot, executionRoot });
+  };
+  const queue = async (owner, comment = false) => {
+    f.env.GITHUB_RUN_ID = owner.workflowRunId;
+    f.env.INVOCATION_BODY_DIGEST = comment ? bodyDigest('continue') : 'fixture-digest';
+    const source = comment ? { kind:'issue_comment', issue_number:7, comment_id:211 } : { kind:'issue', issue_number:7 };
+    const unsigned = { event:comment ? 'issue_comment' : 'issues', action:comment ? 'created' : 'opened',
+      repository_id:'101', repository_full_name:'fixture/repo', delivery_id:deliveryId,
+      controller:{commit:controllerCommit}, source, actor:{login:'maintainer',type:'User'},
+      body_digest:f.env.INVOCATION_BODY_DIGEST, dispatch_timestamp:String(Date.now()) };
+    const envelope = { ...unsigned, dispatch_signature:dispatchEnvelopeSignature({ secret:'fixture-secret', envelope:unsigned }) };
+    await writeFile(f.env.GITHUB_EVENT_PATH, JSON.stringify({ repository:{id:101,full_name:'fixture/repo'},
+      client_payload:packRepositoryDispatchClientPayload(envelope), ...(comment ? {comment:{id:211,body:'continue',
+        user:{login:'maintainer',type:'User'},author_association:'OWNER'}} : {}) }));
+    return deliverQueuedOperation({ env:f.env, client:db.client, scope, fence:owner, manifest:admission.manifest });
+  };
+  try {
+    const first = fence(1), next = fence(2);
+    await admit(first);
+
+    f.faults.pauseImplementation = true;
+    const paused = await queue(first);
+    assert.equal(paused.status, 'paused');
+    const before = await f.state();
+    assert.equal(before.operationId, scope.operationId);
+    assert.ok(before.modelTurnCount > 0);
+    await receipts.retryController(replayKey, { leaseToken:first.leaseToken, identity:identity(first), baseDelayMs:0, maxDelayMs:0 });
+    await admit(next);
+    // A delayed worker must not spend any more budget under the old fence.
+    const staleReservation = await store.reserve(scope, 'model', createHash('sha256').update('stale-worker').digest('hex'), first);
+    assert.equal(staleReservation.allowed, false);
+    mode = 'resume';
+    f.faults.pauseImplementation = false;
+    const result = await queue(next, true);
+    const after = await f.state();
+    assert.equal(after.status, 'ready', JSON.stringify({ result, reason: after.reason, execution: after.execution }));
+    assert.equal(after.operationId, scope.operationId);
+    assert.equal(after.sessionId, before.sessionId);
+    assert.equal(after.controllerAttemptCount, 2);
+    assert.ok(after.modelTurnCount > before.modelTurnCount);
+    assert.ok(after.activeTime.spentMs >= before.activeTime.spentMs);
+    assert.equal(f.calls.prs.length, 1);
+    assert.equal(f.calls.threads.filter(call => call.method === 'start').length, 1);
+    assert.ok(f.calls.threads.some(call => call.method === 'resume' && call.sessionId === before.sessionId));
+    const [budget] = await db.client.query(
+      'SELECT model_turns, validation_attempts, controller_attempts FROM public.delivery_operation_budgets WHERE operation_id=$1::uuid',
+      [scope.operationId]);
+    assert.deepEqual(budget, { model_turns:after.modelTurnCount, validation_attempts:after.validationAttemptCount,
+      controller_attempts:after.controllerAttemptCount });
+    const owners = await db.client.query('SELECT count(*) AS count FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid', [scope.operationId]);
+    assert.equal(Number(owners[0].count), 0);
+  } finally {
+    for (const key of ['adlFixtureProfile','adlFixtureDeliver','adlFixtureAdmission','adlFixtureShutdown']) delete globalThis[key];
+    await db.databaseQuery('DELETE FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid', [scope.operationId]);
+    await db.databaseQuery('DELETE FROM public.delivery_operation_reservations WHERE operation_id=$1::uuid', [scope.operationId]);
+    await db.databaseQuery('DELETE FROM public.delivery_operation_budgets WHERE operation_id=$1::uuid', [scope.operationId]);
+    await db.databaseQuery('DELETE FROM public.webhook_controller_receipts WHERE replay_key=$1', [replayKey]);
+  }
+});
