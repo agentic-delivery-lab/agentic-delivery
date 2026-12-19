@@ -718,6 +718,9 @@ they do not authorize migration, alter that issue's scope, or close it.
 
 ### Fixed
 
+- Propose a native type for clear untyped issues and verify the saved type
+  and lifecycle fields before authorizing subsequent delivery.
+
 - Recheck approved runtime file hashes and mount identities inside the
   supervised service before executing Codex when the systemd user manager
   sees different mounts.

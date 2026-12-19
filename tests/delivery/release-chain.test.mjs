@@ -82,7 +82,7 @@ test('local release graph reproduces all pinned digests and publication refs', a
   assert.equal(result.controller.githubAppContractVersion, '2.0.0');
   assert.equal(result.architecture.contentSha256, 'afac7167f6f9d9a9d21d6a9083dbc22b7c86e7979a02546731ef7de2572dcb18');
   assert.equal(result.primitives.contentSha256, 'f0756d16a2fdac674e61abd75f13a9a6a7fb28caaba79774483ad4969dfed28f');
-  assert.equal(result.distribution.automationProjectionRelease, 'urn:agentic-delivery:distribution:0.1.0-draft.26');
+  assert.equal(result.distribution.automationProjectionRelease, 'urn:agentic-delivery:distribution:0.1.1');
   assert.equal(result.distribution.skillResources.resources, 17);
 });
 
