@@ -721,6 +721,8 @@ they do not authorize migration, alter that issue's scope, or close it.
 - Stage the verified intake controller for Architecture with compatible
   dependency pins.
 
+- Resolve native issue types by their configured GitHub name during intake.
+
 - Propose a native type for clear untyped issues and verify the saved type
   and lifecycle fields before authorizing subsequent delivery.
 
