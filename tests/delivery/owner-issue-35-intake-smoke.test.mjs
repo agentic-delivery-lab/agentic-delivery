@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { authorizeSmoke, scopedFetch, TARGET } from '../../scripts/owner-issue-35-intake-smoke.mjs';
+import { authorizeSmoke, confirmedIntake, scopedFetch, TARGET } from '../../scripts/owner-issue-35-intake-smoke.mjs';
 import { parseRepositoryYaml } from '../../scripts/lib/yaml.mjs';
 
 const env = {
@@ -60,4 +60,13 @@ test('the temporary workflow runs only the pinned intake on the dedicated runner
   assert.ok(job.steps.some((step) => step.run === 'node bootstrap/scripts/mask-issue-field-bindings.mjs'));
   assert.ok(job.steps.some((step) => step.run === 'node bootstrap/scripts/owner-issue-35-intake-smoke.mjs'));
   assert.ok(!job.steps.some((step) => /codex-delivery|issue-intake\.mjs/.test(step.run ?? '')));
+});
+
+test('matching existing fields cannot hide a failed or skipped semantic intake', () => {
+  const result = { metadata: { workType: 'architecture' }, fields: { changed: false } };
+  assert.equal(confirmedIntake(result, true), true);
+  assert.equal(confirmedIntake(result, false), false);
+  assert.equal(confirmedIntake({ ...result, metadata: { ...result.metadata, routingFailure: {} } }, true), false);
+  assert.equal(confirmedIntake({ ...result, fields: null }, true), false);
+  assert.equal(confirmedIntake({ ...result, fields: { readOnlyRun: true } }, true), false);
 });

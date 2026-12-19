@@ -67,6 +67,12 @@ export function scopedFetch(fetchImpl = fetch) {
   };
 }
 
+export function confirmedIntake(result, proposalReturned) {
+  return proposalReturned === true && !result?.metadata?.routingFailure
+    && result?.fields != null && !result.fields.migrationRequired && !result.fields.readOnlyRun
+    && typeof result.metadata?.workType === 'string';
+}
+
 function head(directory) {
   return execFileSync('git', ['-C', directory, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 }
@@ -79,10 +85,10 @@ async function main(env = process.env) {
     throw new Error('The smoke checkout does not match the authorized source commits.');
   }
   const load = (file) => import(pathToFileURL(path.join(controller, file)).href);
-  const [{ loadParticipantRegistry, participantForRepository }, app, intake, fields, metadata] = await Promise.all([
+  const [{ loadParticipantRegistry, participantForRepository }, app, intake, fields, metadata, routing] = await Promise.all([
     load('scripts/lib/participant-registry.mjs'), load('scripts/lib/github-app.mjs'),
     load('scripts/issue-intake.mjs'), load('scripts/lib/issue-field-api.mjs'),
-    load('scripts/lib/issue-metadata.mjs'),
+    load('scripts/lib/issue-metadata.mjs'), load('scripts/lib/issue-routing-agent.mjs'),
   ]);
   const registry = await loadParticipantRegistry(bootstrap);
   const participant = participantForRepository(registry, TARGET.repositoryId);
@@ -130,7 +136,16 @@ async function main(env = process.env) {
       FORCE_ROUTE: 'false', INVOCATION_EVENT: 'false', GITHUB_TRIGGERING_ACTOR: env.SMOKE_ACTOR,
       GITHUB_ACTOR: env.SMOKE_ACTOR,
     };
-    const result = await intake.classifyAndRoute({ env: runEnv, event: {}, config, fetchImpl });
+    let proposalReturned = false;
+    const result = await intake.classifyAndRoute({
+      env: runEnv, event: {}, config, fetchImpl,
+      reasonRoute: async (args) => {
+        const proposal = await routing.reasonIssueRouting(args);
+        proposalReturned = true;
+        return proposal;
+      },
+    });
+    if (!confirmedIntake(result, proposalReturned)) throw new Error('The semantic intake or field reconciliation did not complete.');
     const observed = await fields.readIssueControlPlane({
       graphql: fields.githubGraphqlApi({ token, fetchImpl }),
       repository: TARGET.repository, issueNumber: 35,
