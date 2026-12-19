@@ -2052,3 +2052,95 @@ test('controller continuation resumes the saved session with a renewed fence and
   assert.ok(f.calls.threads.some(call => call.method === 'resume' && call.sessionId === paused.sessionId));
   assert.equal(f.calls.prs.length, 1); assert.equal(owner, null);
 });
+
+test('controller recovery uses the PostgreSQL ledger and host journal without repeating writes', {
+  skip: !(process.env.AGENTIC_CONTROLLER_OPERATION_TEST_DATABASE_URL || process.env.AGENTIC_CONTROLLER_OPERATION_TEST_SOCKET) || process.platform !== 'linux',
+}, async (t) => {
+  const { operationTestDatabase } = await import('../helpers/operation-postgres.mjs');
+  const { OperationBudgetStore } = await import('../../scripts/lib/operation-budget-store.mjs');
+  const { NeonReplayStore } = await import('../../scripts/lib/neon-replay-store.mjs');
+  const { hostRecoveryScope, confirmHostExecutionShutdown } = await import('../../scripts/lib/operation-host-recovery.mjs');
+  const { fileURLToPath } = await import('node:url');
+  const db = operationTestDatabase({ databaseUrl: process.env.AGENTIC_CONTROLLER_OPERATION_TEST_DATABASE_URL,
+    socket: process.env.AGENTIC_CONTROLLER_OPERATION_TEST_SOCKET });
+  await db.migrateBudgetFixture();
+  const f = await fixture(t);
+  const controllerCommit = (await exec('git', ['-C', path.resolve(import.meta.dirname, '../..'), 'rev-parse', 'HEAD'])).stdout.trim();
+  const context = contextFixture({ repository:'fixture/repo', repositoryId:101, issueNumber:7, issueNodeId:'I_7' });
+  const scope = { operationId:randomUUID(), repositoryId:'101', issue:7, controllerCommit,
+    policySha256:currentOperationPolicyReference().sha256, contextSha256:context.sha256 };
+  const profileReference = await f.validationProfileReference();
+  const admission = await fixtureRuntimeAdmission(scope, profileReference);
+  const store = new OperationBudgetStore({ client:db.client });
+  const receipts = new NeonReplayStore({ client:db.client });
+  const replayKey = 'controller-integration:' + randomUUID();
+  const fence = run => ({ replayKey, leaseToken:run + ':1', workflowRunId:String(run), workflowRunAttempt:1 });
+  const identity = owner => ({ originRepository:'fixture/repo', originRepositoryId:'101', sourceIssueNumber:7,
+    controllerCommit, workflowRunId:owner.workflowRunId, workflowRunAttempt:1 });
+  const hostRoot = path.join(f.root, 'host-journal');
+  const executionRoot = path.join(f.root, 'execution');
+  await mkdir(executionRoot);
+  const supervisor = fileURLToPath(new URL('../../scripts/lib/host_operation_supervisor.py', import.meta.url));
+  // The host journal is real. Only GitHub token revocation is substituted.
+  const journal = async (action, owner) => {
+    await exec('/usr/bin/python3', ['-I', '-B', '-c', `
+import importlib.util,sys
+s=importlib.util.spec_from_file_location('supervisor',sys.argv[1])
+m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+h=m.HostOperationSupervisor(sys.argv[2],sys.argv[3],revoke=lambda token: None)
+action,operation,scope,fence=sys.argv[4:]
+if action=='prepare':
+ h.prepare(operation,scope,fence)
+ h.record_token(operation,scope,fence,'ghs_'+'a'*36)
+else:
+ h.settle(operation,scope,fence)
+`, supervisor, hostRoot, executionRoot, action, scope.operationId, hostRecoveryScope(scope, owner), owner.leaseToken]);
+  };
+  const admit = async owner => {
+    await receipts.ensureControllerReceipt(replayKey);
+    assert.equal((await receipts.claimController(replayKey, { leaseToken:owner.leaseToken })).status, 'claimed');
+    await receipts.recordControllerIdentity(replayKey, { leaseToken:owner.leaseToken, identity:identity(owner) });
+    await journal('prepare', owner);
+  };
+  const configure = (mode, owner) => {
+    f.dependencies.operationRuntime = { ...admission, store, scope, fence:owner, profileReference, mode,
+      async confirmShutdown() {
+        await journal('settle', owner);
+        return confirmHostExecutionShutdown({ scope, fence:owner, hostRoot, executionRoot });
+      } };
+  };
+  try {
+    const first = fence(1), next = fence(2);
+    await admit(first);
+    configure('new', first);
+    f.faults.pauseImplementation = true;
+    const paused = await f.run();
+    assert.equal(paused.status, 'paused');
+    const before = await f.state();
+    assert.equal(before.operationId, scope.operationId);
+    assert.ok(before.modelTurnCount > 0);
+    await receipts.retryController(replayKey, { leaseToken:first.leaseToken, identity:identity(first), baseDelayMs:0, maxDelayMs:0 });
+    await admit(next);
+    configure('resume', next);
+    f.faults.pauseImplementation = false;
+    await f.comment({ id: 211, body: 'continue' });
+    const result = await f.resume();
+    const after = await f.state();
+    assert.equal(after.status, 'ready', JSON.stringify({ result, reason: after.reason, execution: after.execution }));
+    assert.equal(after.operationId, scope.operationId);
+    assert.equal(after.sessionId, before.sessionId);
+    assert.equal(after.controllerAttemptCount, 2);
+    assert.ok(after.modelTurnCount > before.modelTurnCount);
+    assert.ok(after.activeTime.spentMs >= before.activeTime.spentMs);
+    assert.equal(f.calls.prs.length, 1);
+    assert.equal(f.calls.threads.filter(call => call.method === 'start').length, 1);
+    assert.ok(f.calls.threads.some(call => call.method === 'resume' && call.sessionId === before.sessionId));
+    const owners = await db.client.query('SELECT count(*) AS count FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid', [scope.operationId]);
+    assert.equal(Number(owners[0].count), 0);
+  } finally {
+    await db.databaseQuery('DELETE FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid', [scope.operationId]);
+    await db.databaseQuery('DELETE FROM public.delivery_operation_reservations WHERE operation_id=$1::uuid', [scope.operationId]);
+    await db.databaseQuery('DELETE FROM public.delivery_operation_budgets WHERE operation_id=$1::uuid', [scope.operationId]);
+    await db.databaseQuery('DELETE FROM public.webhook_controller_receipts WHERE replay_key=$1', [replayKey]);
+  }
+});
