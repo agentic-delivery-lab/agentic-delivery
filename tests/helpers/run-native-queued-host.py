@@ -168,26 +168,35 @@ class Authority:
                     connection.sendall(b"REJECTED\n")
 
 
-def start_database(name, password):
+def start_database(name, socket_directory, user):
     image = "docker.io/library/postgres:17"
-    run("/usr/bin/podman", "pull", image, timeout=180, stderr=sys.stderr, stdout=sys.stderr)
+    cached = subprocess.run(["/usr/bin/podman", "image", "exists", image],
+                            env=SYSTEM, timeout=15, check=False)
+    if cached.returncode != 0:
+        run("/usr/bin/podman", "pull", image, timeout=180, stderr=sys.stderr, stdout=sys.stderr)
     image_id = run("/usr/bin/podman", "image", "inspect", "--format", "{{.Id}}", image,
                    capture=True).stdout.decode().strip()
+    socket_directory.mkdir(mode=0o755)
     run("/usr/bin/podman", "run", "--detach", "--name", name, "--label", "purpose=adl105-qualification",
-        "--publish", "127.0.0.1::5432", "--env", "POSTGRES_USER=recovery_test",
-        "--env", "POSTGRES_DB=operation_budget_test", "--env", "POSTGRES_PASSWORD=" + password,
-        image_id, stdout=sys.stderr)
-    port = run("/usr/bin/podman", "port", name, "5432/tcp", capture=True).stdout.decode().strip()
-    if not port.startswith("127.0.0.1:") or not port[10:].isdigit():
-        raise RuntimeError("The test database must be bound to loopback.")
-    target = "postgresql://recovery_test:" + password + "@" + port + "/operation_budget_test"
-    for _ in range(40):
-        check = subprocess.run(["/usr/bin/psql", "-XAt", "--dbname", target, "-c", "select 1"],
-                               env=SYSTEM, capture_output=True, timeout=5)
-        if check.returncode == 0 and check.stdout.strip() == b"1":
-            return target, image_id
+        "--network=none", "--volume", str(socket_directory) + ":/var/run/postgresql",
+        "--env", "POSTGRES_USER=adl_fixture", "--env", "POSTGRES_DB=postgres",
+        "--env", "POSTGRES_PASSWORD=" + secrets.token_hex(24),
+        "--env", "POSTGRES_INITDB_ARGS=--auth-local=trust --auth-host=scram-sha-256",
+        image_id, "-c", "listen_addresses=", stdout=sys.stderr)
+    sql = ["/usr/bin/psql", "-XAt", "-h", str(socket_directory), "-U", "adl_fixture",
+           "-d", "postgres", "-c", "select 1"]
+    for _ in range(60):
+        # The image briefly starts another server during initialization.
+        process = subprocess.run(["/usr/bin/podman", "exec", name, "/usr/bin/cat", "/proc/1/comm"],
+                                 env=SYSTEM, capture_output=True, timeout=5)
+        if process.returncode == 0 and process.stdout.strip() == b"postgres":
+            check = subprocess.run(sql, env={**SYSTEM, "PGCONNECT_TIMEOUT": "3"},
+                                   user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+                                   capture_output=True, timeout=5)
+            if check.returncode == 0 and check.stdout.strip() == b"1":
+                return image_id
         time.sleep(0.5)
-    raise RuntimeError("The disposable PostgreSQL server did not become ready.")
+    raise RuntimeError("The controller user could not reach the disposable PostgreSQL Unix socket.")
 
 
 def main():
@@ -243,7 +252,8 @@ def main():
         thread.start()
         unit = base.name + ".service"
         try:
-            database, image = start_database(base.name, secrets.token_hex(24))
+            socket_directory = data / "postgres"
+            image = start_database(base.name, socket_directory, user)
             command = ["/usr/bin/systemd-run", "--system", "--quiet", "--wait", "--pipe", "--collect",
                        "--unit=" + unit, "--uid=" + str(user.pw_uid), "--gid=" + str(user.pw_gid),
                        "--working-directory=" + str(controller),
@@ -251,7 +261,7 @@ def main():
                        "--property=AmbientCapabilities=", "--property=ProtectSystem=strict",
                        "--property=PrivateTmp=yes", "--property=ProtectHome=tmpfs",
                        "--property=RuntimeMaxSec=480", "--property=KillMode=control-group",
-                       "--property=IPAddressDeny=any", "--property=IPAddressAllow=localhost",
+                       "--property=IPAddressDeny=any",
                        "--property=ReadWritePaths=" + str(data),
                        "--property=BindReadOnlyPaths=" + str(base / "authority") + ":/etc/agentic-delivery",
                        f"--property=BindReadOnlyPaths=/run/user/{user.pw_uid}/bus",
@@ -262,7 +272,8 @@ def main():
                        "--setenv=XDG_RUNTIME_DIR=/run/user/" + str(user.pw_uid),
                        "--setenv=ADL_NATIVE_QUEUED_TEST=1", "--setenv=ADL_QUEUED_FIXTURE_HOOKS=1",
                        "--setenv=ADL_NATIVE_QUEUED_ROOT=" + str(base),
-                       "--setenv=AGENTIC_CONTROLLER_OPERATION_TEST_DATABASE_URL=" + database,
+                       "--setenv=AGENTIC_CONTROLLER_OPERATION_TEST_SOCKET=" + str(socket_directory),
+                       "--setenv=PGCONNECT_TIMEOUT=5",
                        "--", "/usr/bin/node", "--import=./tests/helpers/queued-qualification-hooks.mjs",
                        "--test", "--test-reporter=tap", "--test-name-pattern=queued controller recovery uses the PostgreSQL ledger and host journal",
                        "tests/delivery/codex-controller.test.mjs"]
@@ -284,7 +295,7 @@ def main():
                 authority.listener.close()
                 authority.stop_units()
             finally:
-                subprocess.run(["/usr/bin/podman", "rm", "--force", "--ignore", base.name],
+                subprocess.run(["/usr/bin/podman", "rm", "--force", "--ignore", "--volumes", base.name],
                                env=SYSTEM, timeout=45, check=True, stdout=sys.stderr)
     print("ADL105_COMPLETE " + json.dumps(result, sort_keys=True))
 
