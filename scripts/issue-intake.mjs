@@ -444,7 +444,10 @@ export async function classifyAndRoute({
   // If the organization type is not observed, fail closed and leave both
   // control-plane concepts unchanged for explicit migration.
   if (graphql && issue.id && !issue.issueType && metadata.workType) {
-    const nativeType = (issue.organizationIssueTypes ?? []).find((candidate) => candidate.name === metadata.workTypeName && candidate.isEnabled !== false);
+    const configuredType = effectiveConfig.issue_types.find((type) => type.id === metadata.workType);
+    const nativeType = (issue.organizationIssueTypes ?? []).find(
+      (candidate) => candidate.name === configuredType?.native_name && candidate.isEnabled !== false,
+    );
     if (!nativeType?.id) {
       metadata.route = 'hold';
       metadata.reasons = [...metadata.reasons, `The organization native issue type ${metadata.workTypeName} is not available; migration must be completed before routing can authorize delivery.`];

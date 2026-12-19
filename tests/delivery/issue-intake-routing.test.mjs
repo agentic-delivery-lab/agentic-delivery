@@ -738,7 +738,7 @@ for (const scenario of [
   });
 }
 
-async function runUntypedReadbackFixture(mismatch = null) {
+async function runUntypedReadbackFixture(mismatch = null, workType = 'task') {
   const fixture = apiFixture({ state: 'open', title: 'Deliver routing', body: 'Implement the approved routing plan.', labels: [] });
   const fields = ['lifecycle_stage', 'readiness'].map((key) => ({
     id: config.fields[key].id, name: config.fields[key].name, dataType: 'SINGLE_SELECT',
@@ -775,7 +775,7 @@ async function runUntypedReadbackFixture(mismatch = null) {
     env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '17', GH_TOKEN: 'token', GITHUB_ACTOR: 'maintainer', GITHUB_EVENT_NAME: 'issues' },
     event: { action: 'opened', issue: { number: 17 } },
     fetchImpl: fixture.fetchImpl, graphqlImpl: graphql, config,
-    reasonRoute: modelRoute('plan', 'task', 'ready-for-plan'),
+    reasonRoute: modelRoute('plan', workType, 'ready-for-plan'),
   });
   return { result, operations, issueType, values };
 }
@@ -802,4 +802,11 @@ test('holds delivery when field readback is uncertain', async () => {
   assert.deepEqual(operations, ['read', 'assign-type', 'read', 'set-fields', 'read']);
   assert.match(result.metadata.reasons.join(' '), /readback did not match/i);
   assert.match(result.metadata.reasons.join(' '), /fields may have changed/i);
+});
+
+test('assigns the native name when the configured display name differs', async () => {
+  const { result, issueType, operations } = await runUntypedReadbackFixture(null, 'feature');
+  assert.equal(result.route, 'plan', JSON.stringify(result.metadata.reasons));
+  assert.equal(issueType.name, 'Feature');
+  assert.deepEqual(operations, ['read', 'assign-type', 'read', 'set-fields', 'read']);
 });
