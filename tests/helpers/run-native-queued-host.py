@@ -34,8 +34,9 @@ for line in sys.stdin:
 
 
 def run(*arguments, capture=False, timeout=90, **kwargs):
-    return subprocess.run(arguments, check=True, env=SYSTEM, timeout=timeout,
-                          stdout=subprocess.PIPE if capture else None, **kwargs)
+    if capture:
+        kwargs.setdefault("stdout", subprocess.PIPE)
+    return subprocess.run(arguments, check=True, env=SYSTEM, timeout=timeout, **kwargs)
 
 
 def encode(value):
