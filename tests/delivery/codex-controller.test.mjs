@@ -2121,6 +2121,9 @@ else:
     assert.ok(before.modelTurnCount > 0);
     await receipts.retryController(replayKey, { leaseToken:first.leaseToken, identity:identity(first), baseDelayMs:0, maxDelayMs:0 });
     await admit(next);
+    // A delayed worker must not spend any more budget under the old fence.
+    const staleReservation = await store.reserve(scope, 'model', createHash('sha256').update('stale-worker').digest('hex'), first);
+    assert.equal(staleReservation.allowed, false);
     configure('resume', next);
     f.faults.pauseImplementation = false;
     await f.comment({ id: 211, body: 'continue' });
@@ -2135,6 +2138,11 @@ else:
     assert.equal(f.calls.prs.length, 1);
     assert.equal(f.calls.threads.filter(call => call.method === 'start').length, 1);
     assert.ok(f.calls.threads.some(call => call.method === 'resume' && call.sessionId === before.sessionId));
+    const [budget] = await db.client.query(
+      'SELECT model_turns, validation_attempts, controller_attempts FROM public.delivery_operation_budgets WHERE operation_id=$1::uuid',
+      [scope.operationId]);
+    assert.deepEqual(budget, { model_turns:after.modelTurnCount, validation_attempts:after.validationAttemptCount,
+      controller_attempts:after.controllerAttemptCount });
     const owners = await db.client.query('SELECT count(*) AS count FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid', [scope.operationId]);
     assert.equal(Number(owners[0].count), 0);
   } finally {
