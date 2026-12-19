@@ -718,6 +718,9 @@ they do not authorize migration, alter that issue's scope, or close it.
 
 ### Fixed
 
+- Stage the verified intake controller for Architecture with compatible
+  dependency pins.
+
 - Propose a native type for clear untyped issues and verify the saved type
   and lifecycle fields before authorizing subsequent delivery.
 

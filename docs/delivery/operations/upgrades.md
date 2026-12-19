@@ -1,5 +1,16 @@
 # Control Plane upgrades
 
+## Issue #60: Architecture intake candidate
+
+The compatibility catalog records draft69 at the merged intake repair
+`f36bd38fef6ea2b257ef2332a7965643a89002b5`. Architecture selects this
+candidate with its exact dependency pins. The published Distribution baseline
+remains on draft68 until its own release is reviewed. Keep Architecture in
+shadow until the bootstrap update and live App access checks are complete.
+The legacy Primitive repository locator resolves to the same GitHub repository
+ID 1380894656 as Agent Customizations. It remains in this compatibility entry
+for older registry readers.
+
 Every participant pins an exact controller commit and compatible contract
 versions. A merge to the controller's `main` branch is not an implicit
 participant upgrade.
