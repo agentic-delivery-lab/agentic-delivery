@@ -203,7 +203,9 @@ def main():
     if os.geteuid() != 0 or len(sys.argv) != 2 or not os.environ.get("SUDO_UID", "").isdigit():
         raise SystemExit("Run from the iMac's normal Terminal using sudo and the pinned Git commit argument.")
     user = pwd.getpwuid(int(os.environ["SUDO_UID"]))
-    if user.pw_uid == 0 or not Path(f"/run/user/{user.pw_uid}/bus").is_socket():
+    user_runtime = Path(f"/run/user/{user.pw_uid}")
+    manager_sockets = [user_runtime / "bus", user_runtime / "systemd" / "private"]
+    if user.pw_uid == 0 or not all(endpoint.is_socket() for endpoint in manager_sockets):
         raise SystemExit("Run as the signed-in, unprivileged user with a live systemd user session.")
     source = Path(__file__).resolve().parents[2]
     git = ("/usr/bin/git", "-C", str(source))
@@ -264,7 +266,9 @@ def main():
                        "--property=IPAddressDeny=any",
                        "--property=ReadWritePaths=" + str(data),
                        "--property=BindReadOnlyPaths=" + str(base / "authority") + ":/etc/agentic-delivery",
-                       f"--property=BindReadOnlyPaths=/run/user/{user.pw_uid}/bus",
+                       # Launch and inspection use separate systemd endpoints.
+                       # The supervised child masks /run/user in its own sandbox.
+                       *["--property=BindReadOnlyPaths=" + str(endpoint) for endpoint in manager_sockets],
                        "--setenv=HOME=" + str(data), "--setenv=TMPDIR=" + str(data),
                        "--setenv=PATH=/usr/bin:/bin",
                        "--setenv=GIT_CONFIG_COUNT=1", "--setenv=GIT_CONFIG_KEY_0=safe.directory",
