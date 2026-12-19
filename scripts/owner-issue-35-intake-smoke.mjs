@@ -90,11 +90,15 @@ async function main(env = process.env) {
     load('scripts/issue-intake.mjs'), load('scripts/lib/issue-field-api.mjs'),
     load('scripts/lib/issue-metadata.mjs'), load('scripts/lib/issue-routing-agent.mjs'),
   ]);
+  const release = JSON.parse(execFileSync('git', ['-C', bootstrap, 'show', 'HEAD:config/controller-release.json'], { encoding: 'utf8' }));
+  if (release.bootstrapCommit !== 'cd17de4e93b7ecbdbe3a1bbe80a720b18f360978') {
+    throw new Error('The active registry must remain staged behind the previous bootstrap.');
+  }
   const registry = await loadParticipantRegistry(bootstrap);
   const participant = participantForRepository(registry, TARGET.repositoryId);
   if (!registry.valid || participant?.expectedFullName !== TARGET.repository
-    || participant.mode !== 'shadow' || participant.controller?.commit !== TARGET.controller) {
-    throw new Error('The reviewed registry must retain the exact shadow participant and controller pin.');
+    || participant.mode !== 'active' || participant.controller?.commit !== TARGET.controller) {
+    throw new Error('The staged registry must retain the exact Architecture participant and controller pin.');
   }
   const scopedRequest = scopedFetch();
   const issuedTokens = new Set();

@@ -77,7 +77,7 @@ repositories:
   # activation requires a separately verified installation-access record.
   "1380894616":
     expectedFullName: agentic-delivery-lab/agentic-delivery-architecture
-    mode: shadow
+    mode: active
     controller:
       version: 0.2.0-draft.69
       commit: f36bd38fef6ea2b257ef2332a7965643a89002b5
