@@ -348,8 +348,6 @@
         "owner-app-issue-field-canary",
         "owner-github-app-coverage-workflow",
         "owner-github-app-issue-field-canary-workflow",
-        "owner-issue-35-intake-smoke",
-        "owner-issue-35-intake-smoke-workflow",
         "participant-registry",
         "participant-registry-validator",
         "primitive-selection-contract",
@@ -542,8 +540,6 @@
         "owner-app-issue-field-canary",
         "owner-github-app-coverage-workflow",
         "owner-github-app-issue-field-canary-workflow",
-        "owner-issue-35-intake-smoke",
-        "owner-issue-35-intake-smoke-workflow",
         "participant-registry",
         "participant-registry-validator",
         "primitive-selection-contract",
@@ -1569,32 +1565,6 @@
       "id": "owner-github-app-issue-field-canary-workflow",
       "path": ".github/workflows/github-app-issue-field-canary.yml",
       "location": ".github/workflows/github-app-issue-field-canary.yml",
-      "kind": "workflow",
-      "enforcement": "deterministic",
-      "adrs": [
-        "ADR-0018"
-      ],
-      "domains": [
-        "agentic-delivery-control-plane"
-      ]
-    },
-    {
-      "id": "owner-issue-35-intake-smoke",
-      "path": "scripts/owner-issue-35-intake-smoke.mjs",
-      "location": "scripts/owner-issue-35-intake-smoke.mjs",
-      "kind": "script",
-      "enforcement": "deterministic",
-      "adrs": [
-        "ADR-0018"
-      ],
-      "domains": [
-        "agentic-delivery-control-plane"
-      ]
-    },
-    {
-      "id": "owner-issue-35-intake-smoke-workflow",
-      "path": ".github/workflows/owner-issue-35-intake-smoke.yml",
-      "location": ".github/workflows/owner-issue-35-intake-smoke.yml",
       "kind": "workflow",
       "enforcement": "deterministic",
       "adrs": [

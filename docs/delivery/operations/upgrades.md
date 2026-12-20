@@ -5,8 +5,16 @@
 The compatibility catalog records draft69 at the merged intake repair
 `f36bd38fef6ea2b257ef2332a7965643a89002b5`. Architecture selects this
 candidate with its exact dependency pins. The published Distribution baseline
-remains on draft68 until its own release is reviewed. The staged Architecture activation remains inactive until the bootstrap
-selects the reviewed registry. Complete the live App check before advancing it.
+remains on draft68 until its own release is reviewed.
+
+The [bounded live verification](https://github.com/agentic-delivery-lab/agentic-delivery/actions/runs/50542354763)
+confirmed the native type and both lifecycle fields on Architecture #35.
+The issue remained open and no delivery job started. The temporary App tokens
+were revoked. The trusted bootstrap now selects the registry from
+`f7dafc2581b5cdea36faf59a26e3720c1e47ba56`, which stages Architecture as
+active. Other participants retain their previous pins and modes. The temporary
+verification workflow has been removed. To roll back, restore the previous
+bootstrap commit and its four workflow checkout references in a reviewed change.
 The legacy Primitive repository locator resolves to the same GitHub repository
 ID 1380894656 as Agent Customizations. It remains in this compatibility entry
 for older registry readers.

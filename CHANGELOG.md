@@ -718,6 +718,9 @@ they do not authorize migration, alter that issue's scope, or close it.
 
 ### Fixed
 
+- Activate the verified Architecture intake through the trusted bootstrap
+  and remove the temporary live verification workflow.
+
 - Stage the verified intake controller for Architecture with compatible
   dependency pins.
 
