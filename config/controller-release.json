@@ -4,7 +4,7 @@
   "controllerId": "agentic-delivery",
   "version": "0.2.0-draft.68",
   "commit": "f3b3bf1ab60f62ebafa44c38c7ce56e908900227",
-  "bootstrapCommit": "cd17de4e93b7ecbdbe3a1bbe80a720b18f360978",
+  "bootstrapCommit": "f7dafc2581b5cdea36faf59a26e3720c1e47ba56",
   "contracts": {
     "eventEnvelope": 1,
     "lifecycle": "1.0.0",
