@@ -995,3 +995,22 @@ test('Neon replay integration proves claim, lost-response recovery, expiry, rele
     await sql.query("DELETE FROM public.webhook_reconciler_state WHERE state_key = 'github-app-deliveries'");
   }
 });
+
+test('closed-source settlement retains the original controller pin and requires the live source lease', async () => {
+  const calls = [];
+  const store = new NeonReplayStore({ client: { async query(statement, values) {
+    calls.push({ statement, values }); return [{ replay_key: values[0] }];
+  } } });
+  const identity = { originRepository: 'example/repo', originRepositoryId: '123', sourceIssueNumber: 7,
+    controllerCommit: 'a'.repeat(40), workflowRunId: '1234', workflowRunAttempt: 2 };
+  await store.completeClosedController('key', { leaseToken: '1234:2', identity, originalControllerCommit: 'b'.repeat(40) });
+  assert.match(calls[0].statement, /status = 'running'/);
+  assert.match(calls[0].statement, /lease_token = \$2/);
+  assert.match(calls[0].statement, /lease_expires_at > clock_timestamp/);
+  assert.match(calls[0].statement, /origin_repository = \$3 AND origin_repository_id = \$4::bigint/);
+  assert.match(calls[0].statement, /source_issue_number = \$5::integer AND controller_commit = \$8/);
+  assert.doesNotMatch(calls[0].statement.split('WHERE')[0], /controller_commit\s*=/);
+  assert.deepEqual(calls[0].values, ['key', '1234:2', 'example/repo', '123', 7, '1234', 2, 'b'.repeat(40)]);
+  await assert.rejects(store.completeClosedController('key', { leaseToken: 'other', identity, originalControllerCommit: 'b'.repeat(40) }));
+  await assert.rejects(store.completeClosedController('key', { leaseToken: '1234:2', identity, originalControllerCommit: 'invalid' }));
+});

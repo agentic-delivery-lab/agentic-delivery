@@ -94,3 +94,33 @@ test('trusted workflow preserves an issue-linked source for pull-request events'
   assert.deepEqual(await recordAgentInvocationIdentity({ env: env(eventPath), store }), { status: 'recorded' });
   assert.equal((await store.controllerReceipt(receiptKey)).identity.sourceIssueNumber, identity.sourceIssueNumber);
 });
+
+test('a changed controller settles only an independently verified closed source without running it', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'agentic-closed-source-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const eventPath = path.join(root, 'event.json');
+  await writeFile(eventPath, JSON.stringify({ client_payload: packRepositoryDispatchClientPayload(event()) }));
+  const old = { ...identity, controllerCommit: 'b'.repeat(40) };
+  const lease = `${identity.workflowRunId}:${identity.workflowRunAttempt}`;
+  const calls = [];
+  const store = {
+    controllerReceipt: async () => ({ status: 'running', lease_token: lease, identity: old }),
+    completeClosedController: async (key, options) => calls.push({ key, options }),
+    recordControllerIdentity: async () => assert.fail('Changed controller must not be recorded.'),
+  };
+  assert.deepEqual(await recordAgentInvocationIdentity({ env: env(eventPath), store,
+    verifyClosed: async () => true }), { status: 'closed-source-completed' });
+  assert.deepEqual(calls, [{ key: receiptKey, options: { leaseToken: lease, identity, originalControllerCommit: old.controllerCommit } }]);
+  await assert.rejects(recordAgentInvocationIdentity({ env: env(eventPath), store,
+    verifyClosed: async () => false }), /requires owner reconciliation/);
+  for (const receipt of [
+    { status: 'running', lease_token: 'other', identity: old },
+    { status: 'running', lease_token: lease, identity: { ...old, sourceIssueNumber: 12 } },
+    { status: 'running', lease_token: lease, identity: { ...old, originRepositoryId: '123' } },
+  ]) {
+    await assert.rejects(recordAgentInvocationIdentity({ env: env(eventPath),
+      store: { ...store, controllerReceipt: async () => receipt },
+      verifyClosed: async () => assert.fail('Mismatched identity must not be read.') }), /requires owner reconciliation/);
+  }
+  assert.equal(calls.length, 1);
+});

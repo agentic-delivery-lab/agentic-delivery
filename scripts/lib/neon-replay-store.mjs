@@ -370,6 +370,30 @@ export class NeonReplayStore {
     if (rows.length !== 1) throw storageError();
   }
 
+  // Settle a verified closed source without executing a different controller.
+  // The original controller pin and source identity must still match the lease.
+  async completeClosedController(key, { leaseToken, identity, originalControllerCommit } = {}) {
+    validKey(key);
+    const normalized = normalizeControllerReceiptIdentity(identity);
+    if (leaseToken !== `${normalized.workflowRunId}:${normalized.workflowRunAttempt}`
+      || !/^[0-9a-f]{40}$/.test(String(originalControllerCommit ?? ''))) {
+      throw new ReplayProtectionError('The closed-source receipt identity is invalid.');
+    }
+    const rows = await this.#query(
+      `UPDATE public.webhook_controller_receipts
+       SET status = 'completed', lease_expires_at = NULL, lease_token = NULL,
+           next_attempt_at = clock_timestamp(), workflow_run_id = $6, workflow_run_attempt = $7::integer
+       WHERE replay_key = $1 AND status = 'running' AND lease_token = $2
+         AND lease_expires_at > clock_timestamp()
+         AND origin_repository = $3 AND origin_repository_id = $4::bigint
+         AND source_issue_number = $5::integer AND controller_commit = $8
+       RETURNING replay_key`,
+      [key, leaseToken, normalized.originRepository, normalized.originRepositoryId,
+        normalized.sourceIssueNumber, normalized.workflowRunId, normalized.workflowRunAttempt, originalControllerCommit],
+    );
+    if (rows.length !== 1) throw storageError();
+  }
+
   async claimController(key, { leaseMs = DEFAULT_CONTROLLER_LEASE_MS, retentionMs = CONTROLLER_RECEIPT_RETENTION_MS, leaseToken } = {}) {
     validKey(key);
     positiveDuration(leaseMs, 'The controller lease must be positive.');

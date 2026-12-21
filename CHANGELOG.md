@@ -9,6 +9,10 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Settle a verified closed source without running a changed controller, while retaining the original receipt pin and lease checks.
+
 ### Added
 
 - Report aggregate source closure and controller pin differences for bounded
