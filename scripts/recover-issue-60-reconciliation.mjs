@@ -11,7 +11,7 @@ import { inspectClosedSourceIssue } from './finalize-agent-invocation.mjs';
 import { MANIFEST_SHA256, verifyAbsentHistory } from './archive-issue-60-deliveries.mjs';
 
 export function validateRecoveryContext(env, mode) {
-  if (!['inspect', 'inspect_summary', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one', 'cron_once'].includes(mode)
+  if (!['inspect', 'inspect_summary', 'inspect_disposition', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one', 'cron_once'].includes(mode)
     || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_REPOSITORY_ID !== '1358455028'
     || env.CODEX_DELIVERY_APP_INSTALLATION_ID !== '163255060') throw new Error('Invalid recovery context.');
 }
@@ -155,6 +155,35 @@ export async function inspectUnlinkedSourceIssues(rows, env, verify = inspectClo
     result.push({ ...summarize(row), closed_verified: null });
   }
   return result;
+}
+
+// Inspect current source state and controller pin drift without changing receipts.
+// The report contains counts only, including for private source repositories.
+export async function inspectReceiptDisposition(sql, { env, registry, verify = inspectClosedSourceIssue }) {
+  if (!registry?.valid) throw new Error('The participant registry is invalid.');
+  const [rows] = await sql.transaction([
+    sql`SELECT status, origin_repository, origin_repository_id::text, source_issue_number, controller_commit
+      FROM public.webhook_controller_receipts WHERE status <> 'completed'
+      ORDER BY created_at LIMIT 21`,
+  ], { readOnly: true, isolationLevel: 'RepeatableRead', fetchOptions: { signal: AbortSignal.timeout(30000) } });
+  if (rows.length > 20) throw new Error('Receipt disposition inspection exceeds its bound.');
+  const counts = { total: rows.length, source: {}, controller_pin: {}, status: {} };
+  const increment = (group, key) => { group[key] = (group[key] ?? 0) + 1; };
+  for (let offset = 0; offset < rows.length; offset += 4) {
+    const batch = rows.slice(offset, offset + 4);
+    const results = await inspectUnlinkedSourceIssues(batch, env, verify);
+    for (let i = 0; i < batch.length; i += 1) {
+      const row = batch[i];
+      const participant = participantForRepository(registry, row.origin_repository_id);
+      const pin = !participant || participant.expectedFullName !== row.origin_repository ? 'unverified'
+        : !row.controller_commit ? 'missing'
+        : participant.controller.commit.toLowerCase() === row.controller_commit.toLowerCase() ? 'current' : 'different';
+      increment(counts.controller_pin, pin);
+      increment(counts.source, results[i].source_readback ?? 'source-unavailable');
+      increment(counts.status, row.status);
+    }
+  }
+  return counts;
 }
 
 export async function inspectRecoverySummary(sql) {
@@ -453,6 +482,7 @@ export async function followUp({ env = process.env, mode, guid, archiveDigest, s
     return { mode, ...inspection, unlinked_receipts: await inspectUnlinkedSourceIssues(inspection.unlinked_receipts, env) };
   }
   if (mode === 'inspect_summary') return { mode, ...await inspectRecoverySummary(client) };
+  if (mode === 'inspect_disposition') return { mode, ...await inspectReceiptDisposition(client, { env, registry: await loadParticipantRegistry() }) };
   if (mode === 'inspect_exhausted') return { mode, ...await inspectExhaustedDeliveries(client, env, fetchImpl) };
   if (mode === 'inspect_mismatched_attempts') return { mode, ...await inspectMismatchedAttempts(client, env, fetchImpl) };
   if (mode === 'preview_mismatched_archive' || mode === 'apply_mismatched_archive') {

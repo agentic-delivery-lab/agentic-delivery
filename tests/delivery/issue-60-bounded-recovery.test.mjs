@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { boundedCronFetch, boundedFetch, cronStatusReporter, followUp, inspectExhaustedDeliveries, inspectRecovery, inspectRecoverySummary, inspectUnlinkedSourceIssues, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateManualCronOwner, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
+import { boundedCronFetch, boundedFetch, cronStatusReporter, followUp, inspectExhaustedDeliveries, inspectReceiptDisposition, inspectRecovery, inspectRecoverySummary, inspectUnlinkedSourceIssues, prepareOneReplay, recoverMismatchedArchive, validateCanaryDelivery, validateManualCronOwner, validateRecoveryContext } from '../../scripts/recover-issue-60-reconciliation.mjs';
 
 test('unlinked source verification omits source identities and holds unavailable reads', async () => {
   const rows = [
@@ -28,6 +28,26 @@ test('unlinked source verification omits source identities and holds unavailable
   const batch = await inspectUnlinkedSourceIssues(Array(5).fill(rows[0]), {}, async () => { batchCalls += 1; return 'closed'; });
   assert.equal(batchCalls, 4);
   assert.equal(batch[4].closed_verified, null);
+});
+
+test('receipt disposition reads only and reports counts without source identities', async () => {
+  const rows = [
+    { status: 'retryable', origin_repository: 'private/repo', origin_repository_id: '123', source_issue_number: 4, controller_commit: 'a'.repeat(40) },
+    { status: 'running', origin_repository: 'private/repo', origin_repository_id: '123', source_issue_number: 5, controller_commit: 'b'.repeat(40) },
+    { status: 'retryable', origin_repository: null, origin_repository_id: null, source_issue_number: null, controller_commit: null },
+  ];
+  const sql = () => 'query';
+  sql.transaction = async (queries, options) => {
+    assert.equal(options.readOnly, true);
+    assert.equal(queries.length, 1);
+    return [rows];
+  };
+  const registry = { valid: true, participants: new Map([['123', { expectedFullName: 'private/repo', controller: { commit: 'a'.repeat(40) } }]]) };
+  const result = await inspectReceiptDisposition(sql, { env: {}, registry, verify: async ({ identity }) => identity.sourceIssueNumber === 4 ? 'closed' : 'open' });
+  assert.deepEqual(result, { total: 3, source: { closed: 1, open: 1, 'invalid-identity': 1 },
+    controller_pin: { current: 1, different: 1, unverified: 1 }, status: { retryable: 2, running: 1 } });
+  rows.push(...Array(18).fill(rows[0]));
+  await assert.rejects(inspectReceiptDisposition(sql, { env: {}, registry }), /exceeds its bound/);
 });
 
 test('manual cron emits only a bounded status before later failures', async () => {
@@ -78,7 +98,7 @@ const delivery = { delivered_at: new Date(Date.now() - 60_000).toISOString(), gu
 const validate = (value, selectedRegistry = registry) => validateCanaryDelivery(value, { guid, deliveryId: id, registry: selectedRegistry, centralRepositoryId: env.GITHUB_REPOSITORY_ID });
 
 test('recovery identity requires main, native central repository ID and correct installation', () => {
-  for (const mode of ['inspect', 'inspect_summary', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one']) validateRecoveryContext(env, mode);
+  for (const mode of ['inspect', 'inspect_summary', 'inspect_disposition', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one']) validateRecoveryContext(env, mode);
   for (const change of [{ GITHUB_REF: 'refs/heads/feature' }, { GITHUB_REPOSITORY_ID: '2' }, { CODEX_DELIVERY_APP_INSTALLATION_ID: '2' }]) {
     assert.throws(() => validateRecoveryContext({ ...env, ...change }, 'scan'));
   }

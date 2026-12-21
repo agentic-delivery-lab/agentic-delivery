@@ -23,7 +23,7 @@ on:
       reconciliation_followup:
         description: Inspect or run bounded reconciliation (cron_once allows one owner-triggered redelivery)
         type: choice
-        options: [disabled, inspect, inspect_summary, inspect_exhausted, inspect_mismatched_attempts, preview_mismatched_archive, apply_mismatched_archive, scan, replay_one, cron_once]
+        options: [disabled, inspect, inspect_summary, inspect_disposition, inspect_exhausted, inspect_mismatched_attempts, preview_mismatched_archive, apply_mismatched_archive, scan, replay_one, cron_once]
         default: disabled
 
       recovery_archive_sha256:
