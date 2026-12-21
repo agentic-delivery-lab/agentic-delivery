@@ -721,6 +721,9 @@ they do not authorize migration, alter that issue's scope, or close it.
 
 ### Fixed
 
+- Settle a verified closed source without running a changed controller, while
+  retaining the original receipt pin and lease checks.
+
 - Activate the verified Architecture intake through the trusted bootstrap
   and remove the temporary live verification workflow.
 

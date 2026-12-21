@@ -717,3 +717,34 @@ h.settle(sys.argv[4],sys.argv[5],sys.argv[6])
     await rm(scratch, { recursive: true, force: true });
   }
 });
+
+test('real PostgreSQL closed-source settlement preserves the original controller pin', { skip: !enabled }, async () => {
+  await migrateBudgetFixture();
+  const key = `closed-source:${randomUUID()}`;
+  const receipts = new NeonReplayStore({ client });
+  const original = { originRepository: 'fixture/repo', originRepositoryId: '101', sourceIssueNumber: 7,
+    controllerCommit: 'a'.repeat(40), workflowRunId: '7811', workflowRunAttempt: 1 };
+  const current = { ...original, controllerCommit: 'b'.repeat(40), workflowRunId: '7812' };
+  try {
+    await receipts.ensureControllerReceipt(key);
+    assert.equal((await receipts.claimController(key, { leaseToken: '7811:1' })).status, 'claimed');
+    await receipts.recordControllerIdentity(key, { leaseToken: '7811:1', identity: original });
+    await receipts.retryController(key, { leaseToken: '7811:1', identity: original, baseDelayMs: 0, maxDelayMs: 0 });
+    assert.equal((await receipts.claimController(key, { leaseToken: '7812:1' })).status, 'claimed');
+    await assert.rejects(receipts.completeClosedController(key, {
+      leaseToken: '7812:1', identity: current, originalControllerCommit: 'c'.repeat(40),
+    }));
+    await assert.rejects(receipts.completeClosedController(key, {
+      leaseToken: '7812:1', identity: { ...current, sourceIssueNumber: 8 }, originalControllerCommit: original.controllerCommit,
+    }));
+    await receipts.completeClosedController(key, {
+      leaseToken: '7812:1', identity: current, originalControllerCommit: original.controllerCommit,
+    });
+    const receipt = await receipts.controllerReceipt(key);
+    assert.equal(receipt.status, 'completed');
+    assert.equal(receipt.identity.controllerCommit, original.controllerCommit);
+    assert.equal(receipt.identity.workflowRunId, current.workflowRunId);
+  } finally {
+    await databaseQuery('DELETE FROM public.webhook_controller_receipts WHERE replay_key=$1', [key]);
+  }
+});
