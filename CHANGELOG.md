@@ -11,6 +11,9 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Report aggregate source closure and controller pin differences for bounded
+  read-only inspection of unfinished controller receipts.
+
 - Report bounded source-read outcomes for unlinked receipts without exposing
   source identities, so operators can distinguish open issues from unavailable reads.
 
