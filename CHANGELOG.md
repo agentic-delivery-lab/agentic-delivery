@@ -9,10 +9,6 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed
-
-- Settle a verified closed source without running a changed controller, while retaining the original receipt pin and lease checks.
-
 ### Added
 
 - Report aggregate source closure and controller pin differences for bounded
@@ -724,6 +720,9 @@ they do not authorize migration, alter that issue's scope, or close it.
 - [Issue #48](https://github.com/agentic-delivery-lab/agentic-delivery/issues/48) aligns the invocation identity with the registered `Agentic Delivery Lab Invoker 7F3A` GitHub App name, slug, mention, and bot login across the actor catalog, code, tests, and agentic documentation.
 
 ### Fixed
+
+- Settle a verified closed source without running a changed controller, while
+  retaining the original receipt pin and lease checks.
 
 - Activate the verified Architecture intake through the trusted bootstrap
   and remove the temporary live verification workflow.
