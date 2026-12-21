@@ -159,7 +159,8 @@ export async function inspectUnlinkedSourceIssues(rows, env, verify = inspectClo
 
 // Inspect current source state and controller pin drift without changing receipts.
 // The report contains counts only, including for private source repositories.
-export async function inspectReceiptDisposition(sql, { env, registry, verify = inspectClosedSourceIssue }) {
+export async function inspectReceiptDisposition(sql, { env, registry, verify = inspectClosedSourceIssue,
+  fetchImpl = fetch, now = Date.now }) {
   if (!registry?.valid) throw new Error('The participant registry is invalid.');
   const [rows] = await sql.transaction([
     sql`SELECT status, origin_repository, origin_repository_id::text, source_issue_number, controller_commit
@@ -169,9 +170,20 @@ export async function inspectReceiptDisposition(sql, { env, registry, verify = i
   if (rows.length > 20) throw new Error('Receipt disposition inspection exceeds its bound.');
   const counts = { total: rows.length, source: {}, controller_pin: {}, status: {} };
   const increment = (group, key) => { group[key] = (group[key] ?? 0) + 1; };
+  // Leave time for token revocation and the workflow's final readback.
+  const deadline = now() + 180_000;
+  const boundedRead = async (url, options = {}) => {
+    if (options.method === 'DELETE') return fetchImpl(url, options);
+    const remaining = Math.min(5_000, deadline - now() - 30_000);
+    if (!Number.isSafeInteger(remaining) || remaining < 1) throw new Error('Source inspection deadline reached.');
+    const signal = AbortSignal.timeout(remaining);
+    return fetchImpl(url, { ...options, signal: options.signal ? AbortSignal.any([options.signal, signal]) : signal });
+  };
+  const boundedVerify = options => verify({ ...options, fetchImpl: boundedRead });
   for (let offset = 0; offset < rows.length; offset += 4) {
     const batch = rows.slice(offset, offset + 4);
-    const results = await inspectUnlinkedSourceIssues(batch, env, verify);
+    const results = deadline - now() >= 45_000
+      ? await inspectUnlinkedSourceIssues(batch, env, boundedVerify) : null;
     for (let i = 0; i < batch.length; i += 1) {
       const row = batch[i];
       const participant = participantForRepository(registry, row.origin_repository_id);
@@ -179,7 +191,7 @@ export async function inspectReceiptDisposition(sql, { env, registry, verify = i
         : !row.controller_commit ? 'missing'
         : participant.controller.commit.toLowerCase() === row.controller_commit.toLowerCase() ? 'current' : 'different';
       increment(counts.controller_pin, pin);
-      increment(counts.source, results[i].source_readback ?? 'source-unavailable');
+      increment(counts.source, results ? results[i].source_readback ?? 'source-unavailable' : 'not-inspected');
       increment(counts.status, row.status);
     }
   }

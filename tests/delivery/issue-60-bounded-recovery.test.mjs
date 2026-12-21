@@ -46,7 +46,24 @@ test('receipt disposition reads only and reports counts without source identitie
   const result = await inspectReceiptDisposition(sql, { env: {}, registry, verify: async ({ identity }) => identity.sourceIssueNumber === 4 ? 'closed' : 'open' });
   assert.deepEqual(result, { total: 3, source: { closed: 1, open: 1, 'invalid-identity': 1 },
     controller_pin: { current: 1, different: 1, unverified: 1 }, status: { retryable: 2, running: 1 } });
-  rows.push(...Array(18).fill(rows[0]));
+  let time = 0;
+  rows.push(rows[0], rows[0]);
+  const partial = await inspectReceiptDisposition(sql, { env: {}, registry, now: () => time,
+    verify: async () => { time = 160_000; return 'closed'; } });
+  assert.equal(partial.source.closed, 3);
+  assert.equal(partial.source['invalid-identity'], 1);
+  assert.equal(partial.source['not-inspected'], 1);
+  const requests = [];
+  await inspectReceiptDisposition(sql, { env: {}, registry, now: () => 0,
+    fetchImpl: async (url, options) => { requests.push(options); return {}; },
+    verify: async ({ fetchImpl }) => {
+      await fetchImpl('https://api.github.com/read', { method: 'GET' });
+      await fetchImpl('https://api.github.com/installation/token', { method: 'DELETE' });
+      return 'closed';
+    } });
+  assert.ok(requests.filter(request => request.method === 'GET').every(request => request.signal instanceof AbortSignal));
+  assert.ok(requests.filter(request => request.method === 'DELETE').every(request => request.signal === undefined));
+  rows.push(...Array(16).fill(rows[0]));
   await assert.rejects(inspectReceiptDisposition(sql, { env: {}, registry }), /exceeds its bound/);
 });
 
