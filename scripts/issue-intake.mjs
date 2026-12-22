@@ -369,7 +369,12 @@ export async function classifyAndRoute({
       try { actorAllowed = ['admin', 'maintain', 'write'].includes((await api(`/collaborators/${encodeURIComponent(actor)}/permission`)).permission); }
       catch (error) { if (error.status !== 404) throw error; }
     }
-    const linked = (parent.subIssues ?? []).some((child) => String(child.number) === issueNumber);
+    // The child's native parent ID is authoritative even when the parent has
+    // more children than the first GraphQL page. Comparing IDs also prevents
+    // a same-number issue in another repository from being accepted.
+    const linked = graphql
+      ? typeof issue.parent?.id === 'string' && issue.parent.id === parent.id
+      : (parent.subIssues ?? []).some((child) => String(child.number) === issueNumber);
     if (actorAllowed && linked && parent.state === 'open' && parentMetadata.lifecycleStage === 'acceptance') {
       metadata = { ...parentMetadata, route: 'coordinate', reasons: [...parentMetadata.reasons, `Child issue #${issueNumber} changed; coordinate parent #${parentNumber}.`] };
       const result = resultFor({ ...parent, number: parentNumber }, metadata);

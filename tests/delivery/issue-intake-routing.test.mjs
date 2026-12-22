@@ -696,6 +696,40 @@ test('routes a changed linked child issue to its immediate coordinating parent',
   assert.ok(!calls.some((call) => call.method === 'PUT'));
 });
 
+test('coordinates a native child outside the first page by its exact parent ID', async () => {
+  const fields = ['lifecycle_stage', 'readiness'].map(key => ({
+    id: config.fields[key].id, name: config.fields[key].name, dataType: 'SINGLE_SELECT',
+    options: config.fields[key].options.map(({ id, name }) => ({ id, name })),
+  }));
+  const types = config.issue_types.map(type => ({ id: `IT_${type.id}`, name: type.native_name, isEnabled: true, pinnedFields: fields }));
+  const values = [['lifecycle_stage', 'acceptance'], ['readiness', 'waiting']].map(([key, optionId]) => ({
+    field: fields.find(field => field.id === config.fields[key].id), optionId,
+    value: config.fields[key].options.find(option => option.id === optionId).name,
+  }));
+  for (const parentId of ['I_17', 'I_other_repository']) {
+    const fetchImpl = async (url) => {
+      const route = url.replace('https://api.github.com/repos/owner/repo', '');
+      if (route === '/issues/142') return Response.json({ number: 142, state: 'closed', body: 'Child work.', labels: [] });
+      if (route === '/issues/17') return Response.json({ number: 17, state: 'open', title: 'Coordinate work', body: 'Deliver the result.', labels: [] });
+      if (route === '/collaborators/maintainer/permission') return Response.json({ permission: 'write' });
+      throw new Error(`Unexpected route ${route}`);
+    };
+    const controlPlaneReader = async ({ issueNumber }) => ({
+      organizationIssueFields: fields, organizationPinnedIssueFields: fields, organizationIssueTypes: types,
+      ...(Number(issueNumber) === 142
+        ? { id: 'I_142', number: 142, state: 'closed', parent: { id: parentId, number: 17 } }
+        : { id: 'I_17', number: 17, state: 'open', issueType: types.find(type => type.name === 'Feature'),
+          issueFieldValues: values, subIssues: Array.from({ length: 100 }, (_, index) => ({ number: index + 18 })) }),
+    });
+    const result = await classifyAndRoute({
+      env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '142', GH_TOKEN: 'token', GITHUB_TRIGGERING_ACTOR: 'maintainer', GITHUB_EVENT_NAME: 'issues' },
+      event: { action: 'closed', issue: { number: 142 } }, fetchImpl, graphqlImpl: async () => ({}), controlPlaneReader, config,
+    });
+    assert.equal(result.route, parentId === 'I_17' ? 'coordinate' : 'hold', JSON.stringify(result));
+    if (parentId === 'I_17') assert.equal(result.issue, '17');
+  }
+});
+
 for (const scenario of [
   { name: 'governance rejection', stage: 'proposal-validation', reasonCode: 'routing-proposal-rejected', nextAction: 'resolve-proposal-and-governance' },
   { name: 'provider failure', stage: 'semantic-routing', reasonCode: 'semantic-routing-failed', nextAction: 'inspect-routing-and-governance' },
