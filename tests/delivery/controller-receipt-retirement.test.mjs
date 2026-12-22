@@ -1,9 +1,47 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { retireControllerReceipts } from '../../scripts/lib/controller-receipt-retirement.mjs';
+import { migrateReceiptRetirement, receiptRetirementStatements } from '../../scripts/migrate-receipt-retirement.mjs';
+import { advanceReceiptCleanup, runReceiptRetirement } from '../../scripts/run-receipt-retirement.mjs';
+
+test('retirement migration and scheduled cleanup require their authorized boundaries', async () => {
+  const statements = await receiptRetirementStatements();
+  assert.equal(statements.length, 7);
+  assert.match(statements[1], /END \$guard\$;/);
+  assert.match(statements[5], /REVOKE ALL/);
+  await assert.rejects(migrateReceiptRetirement({ env: {} }), /owner action/);
+  await assert.rejects(runReceiptRetirement({ env: {} }), /authorized workflow/);
+  const env = { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'schedule',
+    GITHUB_REPOSITORY_ID: '1358455028', GITHUB_REF: 'refs/heads/main', GITHUB_SHA: 'a'.repeat(40) };
+  await assert.rejects(runReceiptRetirement({ env, connectionUrl: 'postgresql://test@other.neon.tech/db' }), /target/);
+});
+
+test('scheduled cleanup advances retained batches and revisits shifted rows after deletion', async () => {
+  let position = 0;
+  const seen = [];
+  const sql = (parts, ...values) => {
+    const query = parts.join('?');
+    if (query.includes('AS ready')) return [{ ready: true }];
+    if (query.includes('SELECT next_offset')) return [{ next_offset: position }];
+    if (query.includes('UPDATE public.controller_receipt_cleanup_progress')) {
+      assert.equal(values[1], position);
+      position = values[0];
+      return [{ next_offset: position }];
+    }
+    return [];
+  };
+  const retire = async ({ offset, apply }) => {
+    seen.push([offset, Boolean(apply)]);
+    if (apply) return { retired: 2 };
+    return offset === 0 ? { inspected: 20, eligible: 0, nextOffset: 20 }
+      : { inspected: 3, eligible: 2, nextOffset: null, sha256: 'a'.repeat(64) };
+  };
+  const result = await advanceReceiptCleanup({ sql, env: {}, retire });
+  assert.deepEqual(seen, [[0, false], [20, false], [20, true], [20, false], [20, true]]);
+  assert.deepEqual(result, { inspected: 26, retired: 4, nextOffset: 20 });
+});
 
 const snapshot = { replay_key: '123:fixture', status: 'retryable' };
 const row = { replay_key: snapshot.replay_key, origin_repository: 'fixture/repo', origin_repository_id: '123',
@@ -84,12 +122,18 @@ test('receipt retirement guard preserves unresolved rows and audits only eligibl
   await psql(base.toString(), `CREATE DATABASE ${name};`);
   const target = new URL(base); target.pathname = '/' + name;
   try {
-    const migration = await readFile(new URL('../../api/github/migrations/0014-controller-receipt-retention.sql', import.meta.url), 'utf8');
+    const migration = (await receiptRetirementStatements()).join('\n');
     await psql(target.toString(), `CREATE TABLE public.webhook_controller_receipts (
       replay_key text PRIMARY KEY, status text NOT NULL, lease_token text, lease_expires_at timestamptz,
       expires_at timestamptz NOT NULL, github_delivery_id bigint, origin_repository text,
       origin_repository_id bigint, source_issue_number integer);
       ${migration}
+      INSERT INTO public.controller_receipt_cleanup_progress VALUES (true,20);
+      DO $progress$ BEGIN
+        IF (SELECT next_offset FROM public.controller_receipt_cleanup_progress WHERE singleton) <> 20 THEN
+          RAISE EXCEPTION 'missing cleanup progress';
+        END IF;
+      END $progress$;
       INSERT INTO public.webhook_controller_receipts VALUES
         ('done','completed',NULL,NULL,now()-interval '1 day',NULL,'fixture/repo',123,4),
         ('open','retryable',NULL,NULL,now()-interval '1 day',NULL,'fixture/repo',123,5),

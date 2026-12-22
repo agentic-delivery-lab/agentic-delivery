@@ -11,6 +11,9 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add a bounded scheduled receipt-retirement workflow and an owner-controlled
+  migration for the receipt guard and cleanup progress.
+
 - Report aggregate source closure and controller pin differences for bounded
   read-only inspection of unfinished controller receipts.
 
