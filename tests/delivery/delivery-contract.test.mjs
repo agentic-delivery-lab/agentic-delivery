@@ -8,7 +8,7 @@ import { parseRepositoryYaml } from '../../scripts/lib/yaml.mjs';
 const repositoryRoot = path.resolve(import.meta.dirname, '../..');
 
 async function text(relativePath) {
-  return readFile(path.join(repositoryRoot, relativePath), 'utf8');
+  return (await readFile(path.join(repositoryRoot, relativePath), 'utf8')).replace(/\r\n/g, '\n');
 }
 
 test('delivery tooling uses pnpm and portable ESM entry points', async () => {
