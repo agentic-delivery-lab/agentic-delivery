@@ -23,7 +23,7 @@ on:
       reconciliation_followup:
         description: Inspect or run bounded reconciliation (cron_once allows one owner-triggered redelivery)
         type: choice
-        options: [disabled, inspect, inspect_summary, inspect_disposition, inspect_exhausted, inspect_mismatched_attempts, preview_mismatched_archive, apply_mismatched_archive, scan, replay_one, cron_once]
+        options: [disabled, inspect, inspect_summary, inspect_disposition, inspect_exhausted, inspect_mismatched_attempts, preview_mismatched_archive, apply_mismatched_archive, preview_receipt_cleanup, apply_receipt_cleanup, scan, replay_one, cron_once]
         default: disabled
 
       recovery_archive_sha256:
@@ -35,6 +35,16 @@ on:
         description: Exact approved canary GUID for replay_one
         type: string
         default: ''
+
+      receipt_cleanup_sha256:
+        description: Exact reviewed receipt cleanup preview digest
+        type: string
+        default: ''
+
+      receipt_cleanup_offset:
+        description: Batch offset from the receipt cleanup preview
+        type: string
+        default: '0'
 
 permissions:
   contents: read

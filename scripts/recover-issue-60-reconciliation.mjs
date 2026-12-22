@@ -9,9 +9,10 @@ import { createGithubAppJwt } from './lib/github-app.mjs';
 import { loadParticipantRegistry, participantForRepository } from './lib/participant-registry.mjs';
 import { inspectClosedSourceIssue } from './finalize-agent-invocation.mjs';
 import { MANIFEST_SHA256, verifyAbsentHistory } from './archive-issue-60-deliveries.mjs';
+import { retireControllerReceipts } from './lib/controller-receipt-retirement.mjs';
 
 export function validateRecoveryContext(env, mode) {
-  if (!['inspect', 'inspect_summary', 'inspect_disposition', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'scan', 'replay_one', 'cron_once'].includes(mode)
+  if (!['inspect', 'inspect_summary', 'inspect_disposition', 'inspect_exhausted', 'inspect_mismatched_attempts', 'preview_mismatched_archive', 'apply_mismatched_archive', 'preview_receipt_cleanup', 'apply_receipt_cleanup', 'scan', 'replay_one', 'cron_once'].includes(mode)
     || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_REPOSITORY_ID !== '1358455028'
     || env.CODEX_DELIVERY_APP_INSTALLATION_ID !== '163255060') throw new Error('Invalid recovery context.');
 }
@@ -461,8 +462,9 @@ export async function prepareOneReplay(sql, env, guid, fetchImpl, registryLoader
   return id;
 }
 
-export async function followUp({ env = process.env, mode, guid, archiveDigest, sql, store, fetchImpl = fetch } = {}) {
+export async function followUp({ env = process.env, mode, guid, archiveDigest, receiptDigest, receiptOffset = '0', sql, store, fetchImpl = fetch } = {}) {
   validateRecoveryContext(env, mode);
+  if (['preview_receipt_cleanup', 'apply_receipt_cleanup'].includes(mode)) validateManualCronOwner(env);
   let reconcile;
   let Store;
   if (mode === 'cron_once') {
@@ -489,6 +491,13 @@ export async function followUp({ env = process.env, mode, guid, archiveDigest, s
   const databaseUrl = new URL(env.AGENTIC_DELIVERY_REPLAY_DATABASE_URL);
   databaseUrl.hostname = databaseUrl.hostname.replace('-pooler.', '.');
   const client = sql ?? neon(databaseUrl.toString());
+  if (['preview_receipt_cleanup', 'apply_receipt_cleanup'].includes(mode)) {
+    if (typeof receiptOffset !== 'string' || !/^(?:0|[1-9][0-9]{0,9})$/.test(receiptOffset)) {
+      throw new Error('Invalid receipt cleanup offset.');
+    }
+    return { mode, ...await retireControllerReceipts({ sql: client, env, fetchImpl,
+      apply: mode === 'apply_receipt_cleanup', digest: receiptDigest, offset: Number(receiptOffset) }) };
+  }
   if (mode === 'inspect') {
     const inspection = await inspectRecovery(client, { includeUnlinked: true });
     return { mode, ...inspection, unlinked_receipts: await inspectUnlinkedSourceIssues(inspection.unlinked_receipts, env) };
@@ -530,6 +539,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, 'utf8'));
     console.log(JSON.stringify(await followUp({ mode: event.inputs?.reconciliation_followup, guid: event.inputs?.recovery_delivery_guid,
-      archiveDigest: event.inputs?.recovery_archive_sha256 })));
+      archiveDigest: event.inputs?.recovery_archive_sha256, receiptDigest: event.inputs?.receipt_cleanup_sha256,
+      receiptOffset: event.inputs?.receipt_cleanup_offset || '0' })));
   } catch { console.error('Bounded recovery failed; inspect the protected state before retrying.'); process.exitCode = 1; }
 }

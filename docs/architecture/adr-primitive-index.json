@@ -312,6 +312,7 @@
         "codex-delivery-controller",
         "codex-delivery-workflow-guide",
         "control-plane-contract-validator",
+        "controller-receipt-retirement",
         "controller-receipt-schema-inspection",
         "controller-receipt-schema-migration",
         "curated-changelog",
@@ -501,6 +502,7 @@
         "codex-delivery-controller",
         "codex-delivery-workflow-guide",
         "control-plane-contract-validator",
+        "controller-receipt-retirement",
         "controller-receipt-schema-inspection",
         "controller-receipt-schema-migration",
         "curated-changelog",
@@ -849,6 +851,19 @@
       "path": "scripts/lib/control-plane-contracts.mjs",
       "location": "scripts/lib/control-plane-contracts.mjs",
       "kind": "validator",
+      "enforcement": "deterministic",
+      "adrs": [
+        "ADR-0018"
+      ],
+      "domains": [
+        "agentic-delivery-control-plane"
+      ]
+    },
+    {
+      "id": "controller-receipt-retirement",
+      "path": "scripts/lib/controller-receipt-retirement.mjs",
+      "location": "scripts/lib/controller-receipt-retirement.mjs",
+      "kind": "script",
       "enforcement": "deterministic",
       "adrs": [
         "ADR-0018"

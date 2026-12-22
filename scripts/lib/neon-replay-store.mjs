@@ -65,6 +65,9 @@ WITH expired_receipts AS (
   SELECT replay_key
   FROM public.webhook_controller_receipts
   WHERE expires_at <= clock_timestamp() AND replay_key <> $1
+    AND status = 'completed' AND lease_token IS NULL AND lease_expires_at IS NULL
+    AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.webhook_controller_receipts'::regclass
+      AND tgname = 'controller_receipt_retirement_guard' AND tgenabled = 'O')
   ORDER BY expires_at ASC
   LIMIT ${REPLAY_CLEANUP_BATCH_SIZE}
   FOR UPDATE SKIP LOCKED
@@ -133,6 +136,12 @@ SET status = CASE
       ELSE webhook_controller_receipts.created_at
     END,
     expires_at = clock_timestamp() + ($2::double precision * INTERVAL '1 millisecond')
+WHERE webhook_controller_receipts.expires_at > clock_timestamp()
+   OR (webhook_controller_receipts.status = 'completed'
+       AND webhook_controller_receipts.lease_token IS NULL
+       AND webhook_controller_receipts.lease_expires_at IS NULL
+       AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.webhook_controller_receipts'::regclass
+         AND tgname = 'controller_receipt_retirement_guard' AND tgenabled = 'O'))
 RETURNING replay_key`;
 
 const CLAIM_CONTROLLER_SQL = `
@@ -163,6 +172,7 @@ SET status = CASE WHEN stored.attempt_count >= $5 THEN 'exhausted' ELSE 'running
     expires_at = clock_timestamp() + ($3::double precision * INTERVAL '1 millisecond')
 WHERE stored.status <> 'completed'
   AND stored.status <> 'exhausted'
+  AND stored.expires_at > clock_timestamp()
   AND stored.next_attempt_at <= clock_timestamp()
   AND (stored.status <> 'running' OR stored.lease_expires_at <= clock_timestamp())
 RETURNING stored.status`;
