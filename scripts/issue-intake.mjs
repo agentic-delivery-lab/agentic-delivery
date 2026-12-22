@@ -216,6 +216,7 @@ async function writeOutputs(result, env) {
   await appendFile(env.GITHUB_OUTPUT, [
     `issue=${result.issue}`,
     `route=${result.route}`,
+    `hold_reason=${result.metadata?.routingFailure?.reasonCode ?? ''}`,
     `state=${result.state}`,
     `lifecycle_stage=${result.metadata?.lifecycleStage ?? result.state}`,
     `readiness=${result.metadata?.readiness ?? ''}`,
@@ -304,6 +305,7 @@ export async function classifyAndRoute({
       const reason = `Issue field metadata could not be read; no lifecycle mutation is authorized. ${String(error.message ?? error).slice(0, 400)}`;
       const metadata = classifyIssue({ issue, config: effectiveConfig, eventAction: event?.action, eventKind: routingEventKind, available });
       metadata.route = 'hold';
+      metadata.routingFailure = { stage: 'control-plane-read', reasonCode: 'control-plane-read-failed', nextAction: 'restore-authorized-control-plane-read' };
       metadata.reasons = [...metadata.reasons, reason];
       const result = { issue: issueNumber, route: 'hold', state: metadata.state, metadata: annotateRunPolicy(metadata), labels: issue.labels ?? [] };
       await writeOutputs(result, env);

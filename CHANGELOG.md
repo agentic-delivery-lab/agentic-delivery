@@ -726,6 +726,8 @@ they do not authorize migration, alter that issue's scope, or close it.
 
 ### Fixed
 
+- Keep source issues open for acceptance when automated pull requests merge, and preserve recorded lifecycle stages when GitHub issues are closed.
+
 - Preserve unresolved controller receipts and audit eligible retirement after expiry.
 
 - Settle a verified closed source without running a changed controller, while

@@ -457,7 +457,8 @@ test('publishes one recorded branch and PR with a complete issue audit trail', a
   assert.equal(state.evidence.codexSession.id, SESSION_ID);
   assert.deepEqual(f.calls.turns,['plan','implement']); assert.equal(f.calls.prs.length,1);
   assert.deepEqual(f.calls.threads,[{method:'start'}]);
-  assert.match(f.calls.prs[0].body,/Closes #7/);
+  assert.match(f.calls.prs[0].body,/Refs #7/);
+  assert.doesNotMatch(f.calls.prs[0].body,/Closes #7/);
   assert.match(f.calls.prs[0].body,/codex-delivery-evidence:v3/);
   const pullRequestBody = validatePullRequestBody({body:f.calls.prs[0].body,author:'github-actions[bot]'});
   assert.equal(pullRequestBody.valid,true,pullRequestBody.errors.join('\n'));

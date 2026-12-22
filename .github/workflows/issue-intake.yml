@@ -341,6 +341,24 @@ jobs:
           CONTROL_PLANE_COMMIT: ${{ steps.invocation.outputs.controller_commit || steps.participant.outputs.controller_commit }}
         run: GITHUB_EVENT_PATH="$CONTROLLER_EVENT_PATH" GITHUB_EVENT_NAME="$CONTROLLER_EVENT_NAME" GITHUB_TRIGGERING_ACTOR="$CONTROLLER_TRIGGERING_ACTOR" node scripts/issue-intake.mjs
 
+      - name: Summarize held issue intake
+        if: ${{ steps.intake.outcome == 'success' && steps.intake.outputs.route == 'hold' }}
+        env:
+          SOURCE_ISSUE: ${{ steps.intake.outputs.issue }}
+          HOLD_REASON: ${{ steps.intake.outputs.hold_reason }}
+        run: |
+          set -eu
+          [[ "$SOURCE_ISSUE" =~ ^[1-9][0-9]*$ ]]
+          if [[ ! "$HOLD_REASON" =~ ^[a-z0-9-]{1,80}$ ]]; then
+            HOLD_REASON=see-controller-result
+          fi
+          {
+            echo "### Intake held"
+            echo "Source issue: #$SOURCE_ISSUE"
+            echo "Reason: $HOLD_REASON"
+            echo "No delivery was authorized by this intake."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Summarize read-only issue classification
         if: ${{ steps.intake-policy.outputs.read_only_run == 'true' && steps.intake.outcome == 'success' }}
         env:

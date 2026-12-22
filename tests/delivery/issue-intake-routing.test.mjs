@@ -451,6 +451,7 @@ test('holds live intake before model routing when organization lifecycle fields 
   });
   assert.equal(result.route, 'hold');
   assert.match(result.metadata.reasons.join(' '), /organization issue fields are not ready/);
+  assert.equal(result.metadata.routingFailure.reasonCode, 'control-plane-read-failed');
   assert.ok(!fixture.calls.some((call) => call.route.includes('/permission')));
 });
 
@@ -738,7 +739,7 @@ for (const scenario of [
   });
 }
 
-async function runUntypedReadbackFixture(mismatch = null, workType = 'task') {
+async function runUntypedReadbackFixture(mismatch = null, workType = 'task', route = 'plan', state = 'ready-for-plan') {
   const fixture = apiFixture({ state: 'open', title: 'Deliver routing', body: 'Implement the approved routing plan.', labels: [] });
   const fields = ['lifecycle_stage', 'readiness'].map((key) => ({
     id: config.fields[key].id, name: config.fields[key].name, dataType: 'SINGLE_SELECT',
@@ -775,7 +776,7 @@ async function runUntypedReadbackFixture(mismatch = null, workType = 'task') {
     env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '17', GH_TOKEN: 'token', GITHUB_ACTOR: 'maintainer', GITHUB_EVENT_NAME: 'issues' },
     event: { action: 'opened', issue: { number: 17 } },
     fetchImpl: fixture.fetchImpl, graphqlImpl: graphql, config,
-    reasonRoute: modelRoute('plan', workType, 'ready-for-plan'),
+    reasonRoute: modelRoute(route, workType, state),
   });
   return { result, operations, issueType, values };
 }
@@ -809,4 +810,14 @@ test('assigns the native name when the configured display name differs', async (
   assert.equal(result.route, 'plan', JSON.stringify(result.metadata.reasons));
   assert.equal(issueType.name, 'Feature');
   assert.deepEqual(operations, ['read', 'assign-type', 'read', 'set-fields', 'read']);
+});
+
+test('classifies an untyped architecture request before handing it to architecture', async () => {
+  const { result, operations, issueType, values } = await runUntypedReadbackFixture(null, 'architecture', 'architecture', 'decision-needed');
+  assert.equal(result.route, 'architecture', JSON.stringify(result.metadata.reasons));
+  assert.equal(issueType.name, 'Architecture Decision');
+  assert.deepEqual(operations, ['read', 'assign-type', 'read', 'set-fields', 'read']);
+  assert.equal(values.length, 2);
+  assert.equal(result.metadata.lifecycleStage, 'decision');
+  assert.equal(result.metadata.readiness, 'needs-info');
 });

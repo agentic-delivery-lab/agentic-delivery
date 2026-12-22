@@ -69,7 +69,7 @@ function sourceTaskBody(version, digest = 'a'.repeat(64)) {
 function updatePullRequest({ version, issueNumber = 742, number = 815, sha = 'a'.repeat(40), overrides = {} }) {
   const releaseUrl = `https://github.com/openai/codex/releases/tag/rust-v${version}`;
   const digest = 'a'.repeat(64);
-  const sourceLine = `- Source issue: Closes #${issueNumber} — [Task: Update pinned Codex CLI to ${version}](https://github.com/${repository}/issues/${issueNumber})`;
+  const sourceLine = `- Source issue: Refs #${issueNumber} — [Task: Update pinned Codex CLI to ${version}](https://github.com/${repository}/issues/${issueNumber})`;
   return {
     number,
     state: 'open',
@@ -747,7 +747,7 @@ test('the updater uses a restricted App token for PR events and dispatches runne
   assert.match(workflow, /CODEX_PACKAGE_TREE_SHA256: \$\{\{ steps\.release\.outputs\.package_tree_sha256 \}\}/);
   assert.match(workflow, /PR_TITLE: "chore\(delivery\): 🔧 update pinned Codex CLI to \$\{\{ steps\.release\.outputs\.version \}\}"/);
   assert.match(workflow, /pnpm branch:start chore "\$SOURCE_ISSUE"/);
-  assert.match(workflow, /Source issue: Closes #\$PR_SOURCE_ISSUE/);
+  assert.match(workflow, /Source issue: Refs #\$PR_SOURCE_ISSUE/);
   assert.match(workflow, /Ongoing policy: Refs #70/);
   assert.match(workflow, /pull-request-body\.yml --repo "\$GITHUB_REPOSITORY" --ref "\$PR_BRANCH"/);
   assert.match(workflow, /<!-- codex-cli-release-update:v1:\$CODEX_VERSION -->/);
