@@ -225,6 +225,11 @@ repository-owned invocation contract.
 The GitHub `repository_dispatch` payload limit is documented in the
 [REST API reference](https://docs.github.com/en/rest/repos/repos#create-a-repository-dispatch-event).
 
+A GitHub issue being closed does not establish that its work reached Done.
+Intake preserves the recorded lifecycle stage and holds closed issues.
+Generated pull requests reference their source without closing it on merge.
+The owner can close the source after verifying the requested outcome.
+
 The controller reuses saved changes and a single branch. It never creates a
 new task for a comment on missing, completed, running, stale, or inactive
 execution state. It never merges the review pull request or closes the source
@@ -328,9 +333,10 @@ issue edits.
   SHA-256 verification. Every Actions workflow uses this setup script; the
   dedicated tool cache keeps this installation separate from personal tools.
   A weekly release check opens a review pull request for a newer stable release
-  after creating a release-specific Task issue. Its pull request closes that
-  issue when merged and references issue #70 for the ongoing maintenance
-  policy, so future CLI updates do not depend on #70 remaining open. The
+  after creating a release-specific Task issue. Its pull request references
+  that issue and issue #70 for the ongoing maintenance policy. The Task stays
+  open until its acceptance is confirmed. Future CLI updates do not depend on
+  #70 remaining open. The
   updater creates the release Task and pushes its issue-linked branch with
   `GITHUB_TOKEN`, then opens the PR with a short-lived repository-scoped GitHub
   App token limited to contents read and pull requests write. The PR event

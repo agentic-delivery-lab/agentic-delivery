@@ -323,7 +323,8 @@ export function classifyIssue({ issue = {}, config, requestedState, requestedSta
   if (requestedReadiness !== undefined) metadata.readiness = requestedReadiness;
   const form = requiredFormFields(config, typeResult.type, issue.body, typeResult.source);
   if (form.incomplete && ['not-ready', 'ready'].includes(metadata.readiness)) metadata.readiness = 'needs-info';
-  if (normalize(issue.state) !== 'open') metadata.lifecycleStage = 'done';
+  // GitHub closure can mean not planned or a linked PR merge. Preserve the
+  // recorded stage rather than treating closure as proof of completed work.
   const reasons = [];
   if (typeResult.source === 'legacy-label') reasons.push('Legacy type labels are migration evidence; native issue type metadata remains authoritative.');
   if (baseMetadata.authority === 'legacy-label') reasons.push('Legacy lifecycle labels are migration evidence; pinned issue fields are authoritative.');
@@ -341,7 +342,7 @@ export function classifyIssue({ issue = {}, config, requestedState, requestedSta
   const policy = policyFor(config);
   const context = policy ? executionContext(issue, config, metadata.lifecycleStage, typeResult.type, eventAction, eventKind, governance, available) : null;
   const orchestration = policy ? selectOrchestration({ policy, context }) : null;
-  const route = (baseMetadata.conflicts?.length || baseMetadata.invalidFields?.length || typeResult.conflicts?.length || transitionConflict)
+  const route = normalize(issue.state) !== 'open' ? 'hold' : (baseMetadata.conflicts?.length || baseMetadata.invalidFields?.length || typeResult.conflicts?.length || transitionConflict)
     ? 'hold'
     : routeFor({ type: typeResult.type, stage: metadata.lifecycleStage, readiness: metadata.readiness, gate, orchestration, mode });
   return classificationResult({ issue, config, typeResult, metadata, form, gate, route, orchestration, reasons });
@@ -425,7 +426,7 @@ export function validateRoutingProposal({ proposal, issue = {}, event = {}, conf
   if (typeof value.summary !== 'string' || !value.summary.trim() || value.summary.length > 1_000) throw new Error('Routing proposal requires a concise summary.');
   if (typeof value.message !== 'string' || value.message.length > 1_000) throw new Error('Routing proposal message must be concise.');
   if (!['hold', 'refine'].includes(value.route) && !type) throw new Error('This route requires an approved issue type.');
-  if (normalize(issue.state) !== 'open' && (value.route !== 'hold' || value.lifecycleStage !== 'done')) throw new Error('A closed issue can only remain on hold at the Done lifecycle stage.');
+  if (normalize(issue.state) !== 'open' && value.route !== 'hold') throw new Error('A closed issue can only remain on hold.');
   const current = issueMetadata(issue, config);
   const currentStage = current.lifecycleStage ?? type?.initial_stage;
   if (currentStage && currentStage !== value.lifecycleStage) {

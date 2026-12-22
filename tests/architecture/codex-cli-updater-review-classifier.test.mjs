@@ -19,7 +19,7 @@ function graphQlIssueType(name = 'Task') {
 
 function pullRequestEvent(overrides = {}) {
   const marker = `<!-- codex-cli-release-update:v1:${version} -->`;
-  const sourceLine = `- Source issue: Closes #${issueNumber} — [Task: Update pinned Codex CLI to ${version}](https://github.com/${repository}/issues/${issueNumber})`;
+  const sourceLine = `- Source issue: Refs #${issueNumber} — [Task: Update pinned Codex CLI to ${version}](https://github.com/${repository}/issues/${issueNumber})`;
   const releaseLine = `- Official release: [${version}](https://github.com/openai/codex/releases/tag/rust-v${version})`;
   const digestLine = `- Official Linux x64 asset SHA-256: \`${sha256}\``;
   const packageTreeLine = `- Verified Linux x64 package-tree SHA-256: \`${packageTreeSha256}\``;
@@ -174,4 +174,10 @@ test('missing or unavailable issue evidence fails open to ordinary Harness revie
   });
   assert.equal(unavailable.suppressReview, false);
   assert.equal(networkError.suppressReview, false);
+});
+
+test('recognizes existing updater PRs that used the earlier closing reference', () => {
+  const event = pullRequestEvent();
+  event.pull_request.body = event.pull_request.body.replace('Source issue: Refs #', 'Source issue: Closes #');
+  assert.equal(updaterReviewCandidate({ event, repository })?.issueNumber, issueNumber);
 });

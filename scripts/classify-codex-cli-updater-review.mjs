@@ -45,9 +45,10 @@ export function updaterReviewCandidate({ event, repository }) {
   const packageTreeMatch = packageTreeLines[0]?.match(/^- Verified Linux x64 package-tree SHA-256: `([a-f0-9]{64})`$/);
   if (packageTreeLines.length !== 1 || !packageTreeMatch) return null;
 
-  const expectedSourceLine = `- Source issue: Closes #${issueNumber} — [Task: Update pinned Codex CLI to ${version}](https://github.com/${repository}/issues/${issueNumber})`;
+  const expectedSourceLine = `- Source issue: Refs #${issueNumber} — [Task: Update pinned Codex CLI to ${version}](https://github.com/${repository}/issues/${issueNumber})`;
   const sourceLines = body.split(/\r?\n/).filter((line) => line.startsWith('- Source issue:'));
-  if (sourceLines.length !== 1 || sourceLines[0] !== expectedSourceLine) return null;
+  if (sourceLines.length !== 1 || (sourceLines[0] !== expectedSourceLine
+    && sourceLines[0] !== expectedSourceLine.replace('Refs #', 'Closes #'))) return null;
 
   return {
     issueNumber,

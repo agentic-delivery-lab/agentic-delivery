@@ -137,7 +137,7 @@ jobs:
 
           ## Source
 
-          - Source issue: Closes #$PR_SOURCE_ISSUE — [Task: Update pinned Codex CLI to $CODEX_VERSION]($PR_SOURCE_ISSUE_URL)
+          - Source issue: Refs #$PR_SOURCE_ISSUE — [Task: Update pinned Codex CLI to $CODEX_VERSION]($PR_SOURCE_ISSUE_URL)
           - Ongoing policy: Refs #70 — [Reduce Codex allowance use and maintain runner CLI](https://github.com/agentic-delivery-lab/agentic-delivery/issues/70)
 
           ## Plan
@@ -169,7 +169,7 @@ jobs:
           - Breaking changes and compatibility: The installed CLI version changes for future Actions jobs after merge; no external API or persisted state changes.
           - Deployment or migration: None. The updater does not change the repository Actions setting that lets `GITHUB_TOKEN` create and approve PRs. The exact candidate is checked in the dedicated runner before semantic review.
           - Rollback: Revert this pull request to restore the previous version, URL, and digest.
-          - Dependencies and follow-up work: Review every dispatched check and the semantic Harness result before merge; merge closes this release-specific source issue while #70 continues to track the policy.
+          - Dependencies and follow-up work: Review every dispatched check and the semantic Harness result before merge. The source issue remains open for acceptance. #70 continues to track the policy.
 
           ## Review guidance
 

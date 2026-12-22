@@ -420,7 +420,7 @@ function sourceIssueBody(candidate, repository) {
     '- The pull request updates the central CLI version, official asset URL and archive SHA-256, and extracted package-tree SHA-256.',
     '- The exact candidate passes ChatGPT authentication, Plan mode, sandbox isolation, quota, and configured model-effort checks without a model turn before semantic review.',
     '- Delivery-quality, ADR-quality, pull-request body, and Harness review checks are recorded on the exact pull-request head.',
-    '- The pull request remains open for human review and closes this release-specific issue only when merged.',
+    '- The pull request remains open for human review and leaves this release-specific issue open until its acceptance is confirmed.',
     '',
     '## Related work',
     '',

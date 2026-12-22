@@ -269,7 +269,7 @@ ${summary}
 
 ## Source
 
-- Source issue: Closes #${issue}
+- Source issue: Refs #${issue}
 
 ## Plan
 

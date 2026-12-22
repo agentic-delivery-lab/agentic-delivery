@@ -117,7 +117,8 @@ test('preserves the semantic distinction between Research, Idea, and final dispo
   assert.equal(parked.route, 'hold');
 
   const abandoned = classifyIssue({ issue: issue({ state: 'closed', state_reason: 'not planned', labels: ['type:idea'] }), config });
-  assert.equal(abandoned.state, 'done');
+  assert.notEqual(abandoned.lifecycleStage, 'done');
+  assert.equal(abandoned.route, 'hold');
   assert.equal(abandoned.resolution, 'not planned');
 
   const reopened = classifyIssue({
