@@ -39,10 +39,26 @@ questions, and a later repository-writer comment continues the same
 conversation and saved session. A refined outcome selects one
 delivery-capable parent work type and may contain multiple actionable work
 items; those items are conditionally decomposed into at most ten idempotent
-children. The parent remains the lineage root. An atomic goal continues from
-the parent without a fixed child checklist. After discovery children provide
-new evidence, a repository-writer comment can request another refinement wave
-on the coordinating parent.
+children per refinement. The original issue remains the lineage root. A child
+that needs further refinement may coordinate its own linked children. An atomic
+goal continues without a fixed child checklist. The controller links each
+child in GitHub before assigning its native type, so the type event can start
+the child's intake with its parent already visible. A generated child without
+that link waits for it. After discovery children provide new evidence, a
+repository-writer comment can request another refinement wave on the
+coordinating parent.
+
+When a child closes or reopens, intake checks its native GitHub parent and
+coordinates that immediate parent. Coordination reads the complete linked
+child list and requires each child's recorded Done stage and completed GitHub
+disposition before requesting human acceptance. A closed issue without that
+evidence remains unconfirmed. The controller never closes the parent on the
+strength of child closure alone.
+
+Delivery pull requests reference their source issue without a closing keyword.
+GitHub records the cross-reference in the timeline. A closing link would close
+the source on merge before acceptance, so the controller does not create one.
+Use the merged commit on the base branch for durable links to delivered files.
 
 The routing output schema uses only canonical fields and requires every property,
 as required by [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs).

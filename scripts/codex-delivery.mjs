@@ -17,7 +17,7 @@ import { validateBranchName } from './validate-branch-name.mjs';
 import { deterministicReview, validateEvidenceRecord } from './lib/architecture-review.mjs';
 import { validateTransition } from './lib/lifecycle-transitions.mjs';
 import { appConfiguration, githubAppTokenPermissions, GithubAppTokenProvider } from './lib/github-app.mjs';
-import { bodyDigest, unwrapRepositoryDispatchClientPayload } from './lib/agent-invocation.mjs';
+import { AGENT_BOT_LOGIN, bodyDigest, unwrapRepositoryDispatchClientPayload } from './lib/agent-invocation.mjs';
 import { bindIssueMetadataConfig, githubGraphqlApi, readIssueControlPlane, setIssueFields, setIssueType, validateOrganizationIssueFields, SET_ISSUE_FIELDS_MUTATION, UPDATE_ISSUE_TYPE_MUTATION } from './lib/issue-field-api.mjs';
 import { DurableOperationSession } from './lib/operation-controller-session.mjs';
 import { isHostOperationRuntime } from './lib/operation-host-admission.mjs';
@@ -70,6 +70,68 @@ export async function ensureChildIssueLinked({ publishApi, parent, child, action
   if (await isLinked()) return;
   await publishApi(`/issues/${parent}/sub_issues`, 'POST', { sub_issue_id: child.id }, actionId);
   if (!(await isLinked())) throw new Error(`Link for child #${child.number} to parent #${parent} is unconfirmed.`);
+}
+
+const LINKED_CHILD_MARKER = '\n\n<!-- codex-native-link:v1 -->';
+
+export async function prepareLinkedChild({ publishApi, readControlPlane, assignType, parent, child, nativeType, actionId, body }) {
+  if (!nativeType?.id || !Number.isSafeInteger(child?.number)) throw new Error('The child issue or native type is unavailable.');
+  const control = await readControlPlane(child.number);
+  if (control.parent && String(control.parent.number) !== String(parent)) throw new Error(`Child #${child.number} belongs to another parent.`);
+  if (control.issueType && control.issueType.id !== nativeType.id) throw new Error(`Child #${child.number} has an unexpected native type.`);
+  // The type event must occur after the native link is visible to intake.
+  await ensureChildIssueLinked({ publishApi, parent, child, actionId });
+  if (!control.issueType) {
+    await assignType(control, nativeType);
+    const observed = await readControlPlane(child.number);
+    if (observed.issueType?.id !== nativeType.id) throw new Error(`Native type for child #${child.number} could not be confirmed.`);
+  } else if (typeof body === 'string' && !body.endsWith(LINKED_CHILD_MARKER)) {
+    // A previously typed orphan has no future type event. An edit after the
+    // verified link gives intake a new event without removing its type.
+    const linkedBody = body.endsWith(LINKED_CHILD_MARKER) ? body : body + LINKED_CHILD_MARKER;
+    await publishApi(`/issues/${child.number}`, 'PATCH', { body: linkedBody }, `${actionId}:notify`);
+    const observed = await publishApi(`/issues/${child.number}`);
+    if (observed.body !== linkedBody) throw new Error(`Child #${child.number} intake notification could not be confirmed.`);
+  }
+}
+
+// Read the GitHub hierarchy, including children created in an earlier run.
+// A closed issue alone does not establish that its outcome was accepted.
+export async function readCoordinationChildren({ api, readControlPlane, classify, repository, parent, savedChildren = [] }) {
+  const linked = [];
+  const repositoryUrl = `https://api.github.com/repos/${repository}`.toLowerCase();
+  let complete = false;
+  for (let page = 1; page <= 10; page++) {
+    const batch = await api(`/issues/${parent}/sub_issues?per_page=100&page=${page}`);
+    if (!Array.isArray(batch)) throw new Error('The linked child issues could not be read.');
+    linked.push(...batch);
+    if (batch.length < 100) { complete = true; break; }
+  }
+  if (!complete) throw new Error('The linked child issue list exceeds the supported page limit.');
+  const numbers = new Set();
+  for (const child of linked) {
+    if (!Number.isSafeInteger(child.id) || !Number.isSafeInteger(child.number) || child.number <= 0
+      || String(child.repository_url ?? '').toLowerCase() !== repositoryUrl || numbers.has(child.number)) {
+      throw new Error('A linked child issue has an unexpected repository or identity.');
+    }
+    numbers.add(child.number);
+  }
+  if (!linked.length || savedChildren.some((child) => !linked.some((entry) => entry.id === child.id && entry.number === child.number))) {
+    throw new Error('The saved child issues do not match the GitHub hierarchy.');
+  }
+  const results = [];
+  for (const child of linked) {
+    const rest = await api(`/issues/${child.number}`);
+    if (rest.id !== child.id || rest.number !== child.number || rest.pull_request) throw new Error('A linked child issue identity changed.');
+    const control = await readControlPlane(child.number);
+    const metadata = classify({ ...rest, ...control, labels: rest.labels ?? [] });
+    const done = rest.state === 'closed' && rest.state_reason === 'completed'
+      && metadata.lifecycleStage === 'done' && metadata.fieldPresence?.lifecycleStage === true
+      && metadata.workTypeSource === 'native' && !metadata.conflict
+      && !metadata.stateConflict && !metadata.transitionConflict && !metadata.invalidFields?.length;
+    results.push({ id: child.id, number: child.number, state: done ? 'done' : metadata.lifecycleStage === 'done' ? 'unconfirmed' : metadata.lifecycleStage ?? rest.state });
+  }
+  return results;
 }
 
 // Persist an occurrence before its write. A later visit to the same stage
@@ -1152,7 +1214,7 @@ export async function deliver(env = process.env, dependencies = {}) {
       trigger: env.INVOCATION_EVENT === 'true'
         ? 'agent-invocation'
         : comment ? 'comment' : deliveryRoute === 'manual' || env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? 'manual' : 'issue',
-      lineage: { isRoot: !metadataSource.parent, parent: metadataSource.parent ?? null, children: state.childIssues ?? metadataSource.subIssues ?? [] },
+      lineage: { isRoot: !metadataSource.parent, parent: metadataSource.parent ?? null, children: metadataSource.subIssues ?? [] },
       plan: { exists: state.plan?.status === 'ready', valid: state.plan?.status === 'ready' && Boolean(state.planDigest ?? state.sourceDigest), digest: state.planDigest ?? state.sourceDigest ?? null, scopeChanged: state.planInvalidatedReason != null },
       session: { exists: Boolean(state.sessionId), resumable: Boolean(state.sessionId) && state.status !== 'new', id: state.sessionId ?? null },
       execution: state.execution ?? { status: 'idle', operation: state.phase },
@@ -1252,31 +1314,27 @@ export async function deliver(env = process.env, dependencies = {}) {
     executionAdmitted = true;
     if (state.phase === 'coordinate') {
       await beginActiveTime();
-      if (metadata.lifecycleStage === 'acceptance') {
-        state.execution = { ...(state.execution ?? {}), status: 'completed', operation: 'coordinate', run: { id: String(env.GITHUB_RUN_ID ?? ''), attempt: String(env.GITHUB_RUN_ATTEMPT ?? '1'), url: runUrl }, lastFailure: null };
-        state.status = 'ready';
-        state.tasks = [];
-        await save();
-        return { status: 'ready' };
-      }
-      const children = await Promise.all((state.childIssues ?? []).map(async (child) => {
-        let issueValue = await api(`/issues/${child.number}`);
-        if (graphql) issueValue = { ...issueValue, ...(await readTrustedControlPlane({ issueNumber: child.number })), labels: issueValue.labels ?? [] };
-        return { ...child, state: classifyIssue({ issue: issueValue, config: lifecycleConfig, available: orchestrationAvailability }).state };
-      }));
+      if (!graphql) throw new Error('Coordination requires verified GitHub issue fields and hierarchy.');
+      const children = await readCoordinationChildren({ api, repository, parent: issue,
+        savedChildren: state.childIssues ?? [],
+        readControlPlane: (number) => readTrustedControlPlane({ issueNumber: number }),
+        classify: (child) => classifyIssue({ issue: child, config: lifecycleConfig, available: orchestrationAvailability }),
+      });
       const incomplete = children.filter((child) => child.state !== 'done');
       if (!incomplete.length && children.length) {
-        await transitionState('acceptance', ['coordinating'], children);
+        const needsAcceptance = metadata.readiness !== 'awaiting-human';
+        if (needsAcceptance) await transitionState('acceptance', ['coordinating'], children);
         state.execution = { ...(state.execution ?? {}), status: 'completed', operation: 'coordinate', run: { id: String(env.GITHUB_RUN_ID ?? ''), attempt: String(env.GITHUB_RUN_ATTEMPT ?? '1'), url: runUrl }, lastFailure: null };
         state.status = 'ready';
         state.tasks = [];
         await save();
-        await audit('## Child work complete\n\nAll required child issues are complete. The lineage root is now awaiting human acceptance; Codex will not close it.');
+        if (needsAcceptance) await audit('## Child work complete\n\nAll linked child issues have a completed disposition and a Done lifecycle stage. This issue is awaiting human acceptance; Codex will not close it.');
         return { status: 'ready' };
       }
+      if (metadata.readiness === 'awaiting-human') await transitionState('coordinating', ['acceptance']);
       state.execution = { ...(state.execution ?? {}), status: 'completed', operation: 'coordinate', run: { id: String(env.GITHUB_RUN_ID ?? ''), attempt: String(env.GITHUB_RUN_ATTEMPT ?? '1'), url: runUrl }, lastFailure: null };
       state.status = 'ready';
-      state.tasks = incomplete.map((child) => `${child.key}: waiting for child issue #${child.number} (${child.state})`);
+      state.tasks = incomplete.map((child) => `Waiting for child issue #${child.number} (${child.state})`);
       await save();
       return { status: 'ready' };
     }
@@ -1474,6 +1532,7 @@ legacy owner-only rule in the base instruction file.`;
         }
         await audit(formatRefinementComment(refinement));
         if (refinement.workItems.length > 1) {
+          if (!graphql) throw new Error('Child issues require verified native GitHub types and links.');
           await transitionState('decomposing');
           const typeForKind = new Map([
             ['research', 'research'], ['specification', 'requirements'], ['requirements', 'requirements'], ['architecture', 'architecture'],
@@ -1492,30 +1551,33 @@ legacy owner-only rule in the base instruction file.`;
             const marker = `<!-- codex-lineage:v1 parent=${issue} key=${item.key} -->`;
             const body = [marker, '', `Parent issue: #${issue}`, `Work item: ${item.key}`, `Kind: ${item.kind}`, '', `## Goal\n\n${item.goal}`, '', '## Acceptance criteria', ...item.acceptanceCriteria.map((criterion) => `- ${criterion}`), ...(item.dependencies.length ? ['', '## Dependencies', ...item.dependencies.map((dependency) => `- ${dependency}`)] : [])].join('\n');
             const existing = [];
+            let scanned = false;
             for (let page = 1; page <= 10; page += 1) {
               const batch = await publishApi(page === 1 ? '/issues?state=all&per_page=100' : `/issues?state=all&per_page=100&page=${page}`);
-              if (!Array.isArray(batch)) break;
+              if (!Array.isArray(batch)) throw new Error('Existing child issue search is unavailable.');
               existing.push(...batch);
-              if (batch.length < 100) break;
+              if (batch.length < 100) { scanned = true; break; }
             }
-            const match = existing.find((candidate) => typeof candidate.body === 'string' && candidate.body.includes(marker));
+            if (!scanned) throw new Error('Existing child issue search exceeds the supported page limit.');
+            const matches = existing.filter((candidate) => typeof candidate.body === 'string' && candidate.body.startsWith(marker));
+            if (matches.length > 1 || (matches.length && (matches[0].user?.login !== AGENT_BOT_LOGIN
+              || ![body, body + LINKED_CHILD_MARKER].includes(matches[0].body)))) {
+              throw new Error('The saved child issue identity or scope requires reconciliation.');
+            }
+            const match = matches[0];
             const child = match ?? await publishApi('/issues', 'POST', {
               title: item.title,
               body,
               labels: [],
             }, 'child-create:' + digest(item.key));
-            if (graphql && child.id) {
-              const childControl = await readTrustedControlPlane({ issueNumber: child.number });
-              if (childControl.issueType && childControl.issueType.name !== childType.native_name) {
-                throw new Error(`Existing child issue #${child.number} has native issue type ${childControl.issueType.name}; expected ${childType.native_name}.`);
-              }
-              if (!childControl.issueType) {
+            await prepareLinkedChild({ publishApi, parent: issue, child, nativeType, body: child.body ?? body, actionId: 'child-link:' + digest(item.key),
+              readControlPlane: (number) => readTrustedControlPlane({ issueNumber: number }),
+              assignType: async (childControl) => {
                 requireActiveTime();
                 await requireBoundSource();
                 await setIssueType({ graphql: protectedGraphql('child-type:' + digest(item.key)), issueId: childControl.id ?? child.node_id ?? child.id, issueTypeId: nativeType.id });
-              }
-            }
-            await ensureChildIssueLinked({ publishApi, parent: issue, child, actionId: 'child-link:' + digest(item.key) });
+              },
+            });
             childIssues.push({ key: item.key, number: child.number, id: child.id, kind: item.kind });
           }
           state.childIssues = childIssues;

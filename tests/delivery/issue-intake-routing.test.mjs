@@ -655,6 +655,7 @@ test('routes a repository-writer clarification answer into refinement', async ()
 test('allows a writer to request a later refinement wave from a coordinating parent', async () => {
   const fixture = apiFixture({
     state: 'open', title: 'Feature: coordinate work', body: 'Use the research findings.',
+    subIssues: [{ number: 18, state: 'closed' }],
     labels: [{ name: 'type:feature' }, { name: 'state:coordinating' }],
   });
   const result = await classifyAndRoute({
@@ -669,16 +670,16 @@ test('allows a writer to request a later refinement wave from a coordinating par
   assert.equal(result.state, 'coordinating');
 });
 
-test('routes a changed child issue to its coordinating lineage root', async () => {
+test('routes a changed linked child issue to its immediate coordinating parent', async () => {
   const calls = [];
   const fetchImpl = async (url, options) => {
     const route = url.replace('https://api.github.com/repos/owner/repo', '');
     calls.push({ route, method: options.method });
     if (route === '/issues/42') return new Response(JSON.stringify({
-      number: 42, state: 'closed', body: '<!-- codex-lineage:v1 parent=17 key=implementation -->', labels: [{ name: 'type:implementation' }],
+      number: 42, state: 'closed', parent: { number: 17 }, body: 'Child work.', labels: [{ name: 'type:implementation' }],
     }), { status: 200 });
     if (route === '/issues/17') return new Response(JSON.stringify({
-      number: 17, state: 'open', title: 'Feature: coordinate work', body: 'Deliver the result.',
+      number: 17, state: 'open', title: 'Feature: coordinate work', body: 'Deliver the result.', parent: { number: 5 }, subIssues: [{ number: 42 }],
       labels: [{ name: 'type:feature' }, { name: 'state:coordinating' }],
     }), { status: 200 });
     if (route === '/collaborators/maintainer/permission') return new Response(JSON.stringify({ permission: 'write' }), { status: 200 });
@@ -739,8 +740,8 @@ for (const scenario of [
   });
 }
 
-async function runUntypedReadbackFixture(mismatch = null, workType = 'task', route = 'plan', state = 'ready-for-plan') {
-  const fixture = apiFixture({ state: 'open', title: 'Deliver routing', body: 'Implement the approved routing plan.', labels: [] });
+async function runUntypedReadbackFixture(mismatch = null, workType = 'task', route = 'plan', state = 'ready-for-plan', options = {}) {
+  const fixture = apiFixture({ state: 'open', title: 'Deliver routing', body: options.body ?? 'Implement the approved routing plan.', labels: [] }, options.permission ?? 'write');
   const fields = ['lifecycle_stage', 'readiness'].map((key) => ({
     id: config.fields[key].id, name: config.fields[key].name, dataType: 'SINGLE_SELECT',
     options: config.fields[key].options.map(({ id, name }) => ({ id, name })),
@@ -773,13 +774,31 @@ async function runUntypedReadbackFixture(mismatch = null, workType = 'task', rou
     };
   };
   const result = await classifyAndRoute({
-    env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '17', GH_TOKEN: 'token', GITHUB_ACTOR: 'maintainer', GITHUB_EVENT_NAME: 'issues' },
+    env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '17', GH_TOKEN: 'token', GITHUB_ACTOR: options.actor ?? 'maintainer', GITHUB_TRIGGERING_ACTOR: options.triggeringActor ?? options.actor ?? 'maintainer', GITHUB_EVENT_NAME: 'issues' },
     event: { action: 'opened', issue: { number: 17 } },
     fetchImpl: fixture.fetchImpl, graphqlImpl: graphql, config,
     reasonRoute: modelRoute(route, workType, state),
   });
-  return { result, operations, issueType, values };
+  return { result, operations, issueType, values, calls: fixture.calls };
 }
+
+test('a generated child waits for its native parent before any classification write', async () => {
+  const { result, operations } = await runUntypedReadbackFixture(null, 'task', 'plan', 'ready-for-plan', {
+    body: '<!-- codex-lineage:v1 parent=8 key=task -->\nChild work',
+  });
+  assert.equal(result.route, 'hold');
+  assert.deepEqual(operations, ['read']);
+});
+
+test('only the configured automation actor can classify an issue without collaborator access', async () => {
+  const options = { actor: 'agentic-delivery-lab-invoker-7f3a[bot]', permission: 'none' };
+  const allowed = await runUntypedReadbackFixture(null, 'task', 'plan', 'ready-for-plan', options);
+  assert.equal(allowed.result.route, 'plan');
+  assert.ok(!allowed.calls.some((call) => call.route.startsWith('/collaborators/')));
+  const denied = await runUntypedReadbackFixture(null, 'task', 'plan', 'ready-for-plan', { ...options, triggeringActor: 'other[bot]' });
+  assert.equal(denied.result.route, 'hold');
+  assert.deepEqual(denied.operations, ['read']);
+});
 
 test('assigns an untyped issue and verifies native type before writing and verifying lifecycle fields', async () => {
   const { result, operations, issueType, values } = await runUntypedReadbackFixture();

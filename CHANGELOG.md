@@ -9,6 +9,12 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Coordinate linked children at each level of an issue hierarchy and verify
+  their recorded completion before requesting parent acceptance. Link new
+  children before assigning their native types so intake can read the parent.
+
 ### Added
 
 - Add a bounded scheduled receipt-retirement workflow and an owner-controlled

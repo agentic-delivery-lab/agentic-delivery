@@ -90,6 +90,14 @@ test('research, architecture, validation, and lineage roots do not default to im
   assert.equal(selectOrchestration({ policy, context: context({ issueType: 'feature', lifecycleStage: 'acceptance', lineage: { isRoot: true, parent: null, children: [{ state: 'in-progress' }] } }) }).pattern, 'parent-coordination');
 });
 
+test('an intermediate issue can coordinate its own linked children', () => {
+  const nested = context({ issueType: 'feature', lifecycleStage: 'acceptance', trigger: 'child-event',
+    lineage: { isRoot: false, parent: { number: 7 }, children: [{ number: 9, state: 'open' }] } });
+  assert.equal(selectOrchestration({ policy, context: nested }).pattern, 'parent-coordination');
+  const unlinked = selectOrchestration({ policy, context: { ...nested, lineage: { ...nested.lineage, children: [] } } });
+  assert.notEqual(unlinked.pattern, 'parent-coordination');
+});
+
 test('unavailable web research is an explicit degraded route', () => {
   const result = selectOrchestration({
     policy,
