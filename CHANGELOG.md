@@ -9,6 +9,11 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- Update the pinned pnpm and transitive es-toolkit versions to address the
+  reported critical and high dependency advisories.
+
 ### Added
 
 - Add a bounded scheduled receipt-retirement workflow and an owner-controlled

@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { PNPM_COMMAND, runToolchainPreflight } from '../../scripts/lib/toolchain.mjs';
 import { createMockPackageRegistry } from '../helpers/mock-package-registry.mjs';
 
-const expectedVersion = '12.3.4';
+const expectedVersion = '12.10.0';
 const preflightRoots = new Set();
 after(() => Promise.all([...preflightRoots].map(root => rm(root, {recursive:true,force:true}))));
 
@@ -143,7 +143,7 @@ test('rejects a mismatched pnpm executable version', async () => {
       repositoryRoot,
       execFileImpl: pnpmVersion('11.25.0\n'),
     }),
-    /expected 12\.3\.4, found 11\.25\.0/,
+    /expected 12\.10\.0, found 11\.25\.0/,
   );
 });
 

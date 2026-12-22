@@ -39,7 +39,7 @@ test('delivery tooling uses pnpm and portable ESM entry points', async () => {
   ]) await access(path.join(repositoryRoot, relativePath));
 
   const packageJson = JSON.parse(await text('package.json'));
-  assert.equal(packageJson.packageManager, 'pnpm@12.3.4');
+  assert.equal(packageJson.packageManager, 'pnpm@12.10.0');
   assert.equal(packageJson.scripts['branch:start'], 'node scripts/start-issue-branch.mjs');
   assert.equal(packageJson.scripts['lint:branch'], 'node scripts/validate-branch-name.mjs');
   assert.equal(packageJson.scripts['lint:commits'], 'node scripts/validate-commit-range.mjs');
@@ -154,7 +154,7 @@ test('delivery tooling uses pnpm and portable ESM entry points', async () => {
   const docs = await text('docs/delivery/README.md');
   assert.ok(docs.includes('pnpm branch:start'));
   assert.ok(docs.includes('pnpm lint:branch'));
-  assert.ok(docs.includes('npx get-pnpm 12.3.4'));
+  assert.ok(docs.includes('npx get-pnpm 12.10.0'));
   assert.ok(docs.includes('curl -fsSL https://get.pnpm.io/install.sh'));
   assert.ok(docs.includes('Invoke-WebRequest https://get.pnpm.io/install.ps1'));
 });
