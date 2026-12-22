@@ -93,6 +93,8 @@ test('Harness bundles only PR-cited external ADRs from the validated immutable A
   await mkdir(path.join(fixture, 'decisions'), { recursive: true });
   await writeFile(path.join(fixture, 'decisions/0022-use-neon.md'), '# ADR-0022\n\nPinned Neon decision evidence.\n');
   await writeFile(path.join(fixture, 'decisions/0023-unrelated.md'), '# ADR-0023\n\nDo not include this record.\n');
+  const longDecision = '# ADR-0018\n' + 'x'.repeat(34_000);
+  await writeFile(path.join(fixture, 'decisions/0018-large-decision.md'), longDecision);
   await git('add', 'decisions');
   await git('commit', '--quiet', '-m', 'authority fixture');
   const { stdout } = await git('rev-parse', 'HEAD');
@@ -105,7 +107,7 @@ test('Harness bundles only PR-cited external ADRs from the validated immutable A
     sourceCommit: 'b'.repeat(40),
     contentSha256: 'c'.repeat(64),
     version: '0.1.0-draft.18',
-    decisionIds: ['ADR-0022', 'ADR-0023'],
+    decisionIds: ['ADR-0018', 'ADR-0022', 'ADR-0023'],
   };
 
   assert.deepEqual(citedAdrIds('See ADR-0022 and ADR-0022. Ignore ADR-0023 in code.'), ['ADR-0022', 'ADR-0023']);
@@ -121,6 +123,12 @@ test('Harness bundles only PR-cited external ADRs from the validated immutable A
   assert.match(evidence.records[0].content, /Pinned Neon decision evidence/);
   assert.deepEqual(evidence.unavailable, []);
   assert.doesNotMatch(JSON.stringify(evidence), /Do not include this record/);
+
+  const longEvidence = JSON.parse(await pinnedArchitectureDecisionEvidence({
+    architectureRoot: fixture, architecturePin, decisionIds: ['ADR-0018'],
+  }));
+  assert.equal(longEvidence.records[0].content, longDecision);
+  assert.deepEqual(longEvidence.unavailable, []);
 
   const missing = JSON.parse(await pinnedArchitectureDecisionEvidence({
     architectureRoot: fixture,

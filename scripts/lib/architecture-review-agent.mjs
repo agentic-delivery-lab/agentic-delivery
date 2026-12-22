@@ -22,8 +22,10 @@ import {
 const execFileAsync = promisify(execFile);
 const SEMANTIC_REVIEW_PROMPT_VERSION = 'harness-review-v7';
 const SEMANTIC_REVIEW_DIFF_MAX_CHARS = 500_000;
-const MAX_PINNED_DECISION_LENGTH = 30_000;
-const MAX_PINNED_DECISION_EVIDENCE_LENGTH = 80_000;
+// The approved ADR-0018 exceeds 30k characters. Keep complete verified
+// records bounded while allowing that canonical decision to be reviewed.
+const MAX_PINNED_DECISION_LENGTH = 48_000;
+const MAX_PINNED_DECISION_EVIDENCE_LENGTH = 120_000;
 const REVIEW_STATE_VERSION = 1;
 const REVIEW_STATE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const REVIEW_CHECK_WAIT_TIMEOUT_MS = 15 * 60 * 1000;
