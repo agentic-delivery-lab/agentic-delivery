@@ -9,12 +9,6 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed
-
-- Coordinate linked children at each level of an issue hierarchy and verify
-  their recorded completion before requesting parent acceptance. Link new
-  children before assigning their native types so intake can read the parent.
-
 ### Added
 
 - Add a bounded scheduled receipt-retirement workflow and an owner-controlled
@@ -731,6 +725,10 @@ they do not authorize migration, alter that issue's scope, or close it.
 - [Issue #48](https://github.com/agentic-delivery-lab/agentic-delivery/issues/48) aligns the invocation identity with the registered `Agentic Delivery Lab Invoker 7F3A` GitHub App name, slug, mention, and bot login across the actor catalog, code, tests, and agentic documentation.
 
 ### Fixed
+
+- Coordinate linked children at each level of an issue hierarchy and verify
+  their recorded completion before requesting parent acceptance. Link new
+  children before assigning their native types so intake can read the parent.
 
 - Keep source issues open for acceptance when automated pull requests merge, and preserve recorded lifecycle stages when GitHub issues are closed.
 
