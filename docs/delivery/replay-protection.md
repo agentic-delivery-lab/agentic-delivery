@@ -508,7 +508,11 @@ For expired, unlinked, unleased retryable or exhausted receipts, the owner can
 run `preview_receipt_cleanup` in the self-hosted runner smoke workflow on main.
 It checks at most 20 source issues through the GitHub App and reports counts
 and a SHA-256 digest. Open, unavailable, mismatched and unverified sources are
-retained. A separately authorized `apply_receipt_cleanup` run must supply the
+retained. To inspect the next batch, use the returned `nextOffset` as
+`receipt_cleanup_offset`. Use the same offset for preview and apply. After any
+retirement, preview again at the same offset because the remaining rows shift.
+The digest includes the offset and exact eligible snapshots. A separately
+authorized `apply_receipt_cleanup` run must supply the
 exact preview digest in `receipt_cleanup_sha256`. It repeats source readback,
 requires the same candidate snapshots and records the audit and deletion under
 a database lock. Changed rows are retained. The workflow never resets attempts

@@ -26,12 +26,29 @@ test('receipt cleanup previews only independently verified closed sources', asyn
     return identity.sourceIssueNumber === 4 ? 'closed' : 'open';
   } });
   assert.deepEqual(result, { inspected: 3, outcomes: { closed: 1, open: 1, 'source-unavailable': 1 }, eligible: 1,
-    sha256: createHash('sha256').update(JSON.stringify([snapshot])).digest('hex') });
+    offset: 0, nextOffset: null,
+    sha256: createHash('sha256').update(JSON.stringify({ offset: 0, snapshots: [snapshot] })).digest('hex') });
   assert.equal(calls.length, 1);
   assert.match(calls[0].text, /expires_at <= clock_timestamp\(\)/);
   assert.match(calls[0].text, /github_delivery_id IS NULL/);
   assert.match(calls[0].text, /lease_token IS NULL AND lease_expires_at IS NULL/);
   assert.match(calls[0].text, /LIMIT 20/);
+});
+
+test('receipt cleanup advances past retained rows and binds the batch offset to its digest', async () => {
+  const { sql, calls } = fakeSql(Array(20).fill(row));
+  const first = await retireControllerReceipts({ sql, env: {}, verify: async () => 'open' });
+  assert.equal(first.nextOffset, 20);
+  assert.equal(first.eligible, 0);
+  assert.match(calls[0].text, /OFFSET \?/);
+  assert.equal(calls[0].values[0], 0);
+  const options = { sql, env: {}, verify: async () => 'closed', offset: 20 };
+  const later = await retireControllerReceipts(options);
+  assert.equal(calls.at(-1).values[0], 20);
+  await assert.rejects(retireControllerReceipts({ ...options, offset: 0, apply: true, digest: later.sha256 }), /preview/);
+  for (const offset of [-1, 1.5, '20', 2147483628]) {
+    await assert.rejects(retireControllerReceipts({ ...options, offset }), /offset/);
+  }
 });
 
 test('receipt cleanup rejects stale previews and locks exact verified snapshots on apply', async () => {

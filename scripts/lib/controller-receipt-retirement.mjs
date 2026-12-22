@@ -4,15 +4,18 @@ import { inspectClosedSourceIssue } from '../finalize-agent-invocation.mjs';
 
 // A preview never changes the database. Only expired, unlinked, unleased
 // receipts with independently verified closed source issues can be retired.
-export async function retireControllerReceipts({ sql, env, digest, apply = false,
+export async function retireControllerReceipts({ sql, env, digest, offset = 0, apply = false,
   verify = inspectClosedSourceIssue, fetchImpl = fetch }) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 2147483627) {
+    throw new Error('The receipt cleanup offset is invalid.');
+  }
   const rows = await sql`SELECT replay_key, origin_repository, origin_repository_id::text,
       source_issue_number, to_jsonb(r) - 'lease_token' AS snapshot
     FROM public.webhook_controller_receipts r
     WHERE expires_at <= clock_timestamp() AND status IN ('retryable', 'exhausted')
       AND github_delivery_id IS NULL AND lease_token IS NULL AND lease_expires_at IS NULL
       AND origin_repository IS NOT NULL AND origin_repository_id IS NOT NULL AND source_issue_number IS NOT NULL
-    ORDER BY expires_at, replay_key LIMIT 20`;
+    ORDER BY expires_at, replay_key LIMIT 20 OFFSET ${offset}`;
   const verified = [];
   const outcomes = {};
   for (let offset = 0; offset < rows.length; offset += 4) {
@@ -34,8 +37,9 @@ export async function retireControllerReceipts({ sql, env, digest, apply = false
       if (safe === 'closed') verified.push(row);
     }
   }
-  const previewDigest = createHash('sha256').update(JSON.stringify(verified.map(row => row.snapshot))).digest('hex');
-  if (!apply) return { inspected: rows.length, outcomes, eligible: verified.length, sha256: previewDigest };
+  const previewDigest = createHash('sha256').update(JSON.stringify({ offset, snapshots: verified.map(row => row.snapshot) })).digest('hex');
+  if (!apply) return { inspected: rows.length, outcomes, eligible: verified.length, offset,
+    nextOffset: rows.length === 20 ? offset + rows.length : null, sha256: previewDigest };
   if (!/^[0-9a-f]{64}$/.test(digest ?? '') || digest !== previewDigest || verified.length === 0) {
     throw new Error('The receipt cleanup preview is missing or has changed.');
   }

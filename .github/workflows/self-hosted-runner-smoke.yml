@@ -41,6 +41,11 @@ on:
         type: string
         default: ''
 
+      receipt_cleanup_offset:
+        description: Batch offset from the receipt cleanup preview
+        type: string
+        default: '0'
+
 permissions:
   contents: read
 
