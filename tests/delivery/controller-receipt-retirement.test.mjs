@@ -4,7 +4,26 @@ import { execFile } from 'node:child_process';
 import { test } from 'node:test';
 import { retireControllerReceipts } from '../../scripts/lib/controller-receipt-retirement.mjs';
 import { migrateReceiptRetirement, receiptRetirementStatements } from '../../scripts/migrate-receipt-retirement.mjs';
-import { advanceReceiptCleanup, runReceiptRetirement } from '../../scripts/run-receipt-retirement.mjs';
+import { advanceReceiptCleanup, runReceiptRetirement, verifyProductionReceiptTarget } from '../../scripts/run-receipt-retirement.mjs';
+import { receiptTargetProof } from '../../scripts/lib/receipt-target-proof.mjs';
+import { receiptTargetResponse } from '../../api/cron/receipt-target.mjs';
+
+test('production target proof binds the exact connection without exposing it', async () => {
+  const connectionUrl = 'postgresql://fixture:synthetic-password@fixture.neon.tech/test';
+  const nonce = 'a'.repeat(64);
+  const proof = receiptTargetProof(connectionUrl, 'request', nonce);
+  assert.equal(receiptTargetResponse({ method: 'GET', nonce, proof, connectionUrl }).status, 404);
+  assert.equal(receiptTargetResponse({ method: 'POST', nonce, proof, connectionUrl: connectionUrl + 'x' }).status, 404);
+  assert.equal(receiptTargetResponse({ method: 'POST', nonce, proof, connectionUrl }).status, 200);
+  await verifyProductionReceiptTarget(connectionUrl, async (_url, options) => {
+    const result = receiptTargetResponse({ method: options.method, nonce: options.headers['x-receipt-nonce'],
+      proof: options.headers['x-receipt-proof'], connectionUrl });
+    return { ok: result.status === 200, json: async () => result.body };
+  });
+  await assert.rejects(verifyProductionReceiptTarget(connectionUrl, async () => ({
+    ok: true, json: async () => ({ proof: '0'.repeat(64) }),
+  })), /Production receipt target/);
+});
 
 test('retirement migration and scheduled cleanup require their authorized boundaries', async () => {
   const statements = await receiptRetirementStatements();

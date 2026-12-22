@@ -532,3 +532,8 @@ source on GitHub, retires only exact snapshots of closed sources and preserves
 all other rows. It records progress so retained rows do not block later
 batches. A manual owner run can use the same bounded cleanup immediately.
 The schedule does not change issues, replay webhooks or delete audit records.
+
+The scheduled cleanup also requires a fresh proof that the production Vercel
+function and the workflow hold the same connection string. A nonce and
+purpose-separated HMACs prove this without transmitting or logging the
+connection. A missing deployment or mismatched connection stops cleanup.

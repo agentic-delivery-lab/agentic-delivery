@@ -1,12 +1,24 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { neon } from '@neondatabase/serverless';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { retireControllerReceipts } from './lib/controller-receipt-retirement.mjs';
 import { targetFingerprint } from './migrate-receipt-retirement.mjs';
+import { receiptTargetProof, validReceiptTargetProof } from './lib/receipt-target-proof.mjs';
+
+export async function verifyProductionReceiptTarget(connectionUrl, fetchImpl = fetch) {
+  const nonce = randomBytes(32).toString('hex');
+  const response = await fetchImpl('https://agentic-delivery.vercel.app/api/cron/receipt-target', {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+    headers: { 'x-receipt-nonce': nonce, 'x-receipt-proof': receiptTargetProof(connectionUrl, 'request', nonce) },
+  });
+  if (!response.ok || !validReceiptTargetProof(connectionUrl, 'response', nonce, (await response.json()).proof)) {
+    throw new Error('Production receipt target could not be verified.');
+  }
+}
 
 export async function runReceiptRetirement({ env, connectionUrl, clientFactory = neon,
-  retire = retireControllerReceipts } = {}) {
+  retire = retireControllerReceipts, verifyTarget = verifyProductionReceiptTarget } = {}) {
   const scheduled = env?.GITHUB_EVENT_NAME === 'schedule';
   const manual = env?.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_ACTOR_ID === '14937399'
     && env.RETIREMENT_ACTION === 'cleanup' && env.GITHUB_SHA === env.REVIEWED_COMMIT;
@@ -21,6 +33,7 @@ export async function runReceiptRetirement({ env, connectionUrl, clientFactory =
     || createHash('sha256').update(`${url.hostname.replace('-pooler.', '.')}|${url.pathname}`).digest('hex') !== targetFingerprint) {
     throw new Error('Cleanup target differs from the inspected target.');
   }
+  await verifyTarget(connectionUrl);
   const sql = clientFactory(url.toString());
   return advanceReceiptCleanup({ sql, env, retire });
 }
