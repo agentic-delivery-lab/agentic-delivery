@@ -483,3 +483,35 @@ operator/run/attempt identity. It never prints a connection value or raw SQL
 error. Successful migration/readback establishes this workflow-connected target
 only; production target equivalence and a supported writer rollout remain
 separate gates. This mode cannot deploy, enroll or activate a runner.
+
+## Controller receipt retirement
+
+Migration `0014-controller-receipt-retention.sql` adds the retirement guard and
+an audit table. Apply it through the protected database migration procedure
+before deploying the corresponding controller. If roles differ, grant the
+gateway role the audit-table insert and identity-sequence privileges required
+by the trigger. Grant the operator role execute on
+`retire_verified_closed_controller_receipt(text, jsonb, timestamptz)` and the
+required receipt and audit-table privileges through the same reviewed
+procedure. No migration or production deployment is performed by merging
+this change.
+
+The gateway retires at most 100 expired, completed, unleased receipts when it
+creates a receipt. The database records their minimal snapshots without lease
+tokens. The guard preserves unresolved, unexpired and leased receipts,
+including unresolved receipts with a linked delivery ID.
+An expired unresolved receipt cannot be reset by a legacy controller. Audit
+records remain available after retirement and follow the database's separately
+managed retention policy.
+
+For expired, unlinked, unleased retryable or exhausted receipts, the owner can
+run `preview_receipt_cleanup` in the self-hosted runner smoke workflow on main.
+It checks at most 20 source issues through the GitHub App and reports counts
+and a SHA-256 digest. Open, unavailable, mismatched and unverified sources are
+retained. A separately authorized `apply_receipt_cleanup` run must supply the
+exact preview digest in `receipt_cleanup_sha256`. It repeats source readback,
+requires the same candidate snapshots and records the audit and deletion under
+a database lock. Changed rows are retained. The workflow never resets attempts
+or requests webhook redelivery. A preview with no eligible rows needs no apply.
+Do not use cleanup to assert delivery completion. Rollback retains the audit
+table and guard until all controller revisions are compatible.

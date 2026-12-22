@@ -723,6 +723,8 @@ they do not authorize migration, alter that issue's scope, or close it.
 
 ### Fixed
 
+- Preserve unresolved controller receipts and audit eligible retirement after expiry.
+
 - Settle a verified closed source without running a changed controller, while
   retaining the original receipt pin and lease checks.
 

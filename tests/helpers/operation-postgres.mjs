@@ -40,7 +40,9 @@ export function operationTestDatabase({ socket, databaseUrl } = {}) {
   } };
   async function migrateBudgetFixture() {
     const migrations = new URL('../../api/github/migrations/',import.meta.url);
-    for (const file of (await readdir(migrations)).filter((name) => name.endsWith('.sql')).sort()) await databaseQuery(await readFile(new URL(file,migrations),'utf8'));
+    // Receipt retirement has its own isolated database test. These fixtures
+    // deliberately delete live test rows during teardown.
+    for (const file of (await readdir(migrations)).filter((name) => name.endsWith('.sql') && !name.startsWith('0014-')).sort()) await databaseQuery(await readFile(new URL(file,migrations),'utf8'));
     await databaseQuery(await readFile(new URL('0009-operation-resource-budgets.sql',migrations),'utf8'));
     await databaseQuery(await readFile(new URL('0011-operation-active-time.sql',migrations),'utf8'));
     await databaseQuery(await readFile(new URL('0012-operation-execution-owner.sql',migrations),'utf8'));
