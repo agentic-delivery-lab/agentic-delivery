@@ -4,7 +4,7 @@
 
 The bounded host qualification for issue 105 passed on the trusted iMac at
 [f7d7db1eb3d3b4c4b2f2039a31cc5ef21bde9e3f](https://github.com/agentic-delivery-lab/agentic-delivery/commit/f7d7db1eb3d3b4c4b2f2039a31cc5ef21bde9e3f).
-The [owner's evidence](https://github.com/agentic-delivery-lab/agentic-delivery/issues/105#issuecomment-7865351306)
+The [owner's evidence](https://github.com/agentic-delivery-lab/agentic-delivery/issues/105#issuecomment-7869980616)
 records one pass, zero failures and `ADL105_COMPLETE` after cleanup. The
 [composed controller validation](https://github.com/agentic-delivery-lab/agentic-delivery/actions/runs/50502834259)
 passed at `8cb5fb857c50f2b73ff812327449fb25fed91315`.
