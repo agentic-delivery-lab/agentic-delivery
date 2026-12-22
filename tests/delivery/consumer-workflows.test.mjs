@@ -297,7 +297,8 @@ test('pinned checkout setup is independent of the caller package manager', async
     const steps = workflow.jobs[job].steps;
     const setup = steps.find(step => step.uses?.startsWith('pnpm/setup@'));
     assert.equal(setup.with['package-json-file'], directory + '/package.json');
-    assert.equal(setup.env.pnpm_config_pm_on_fail, 'ignore');
+    const setupEnvironment = { ...workflow.jobs[job].env, ...setup.env };
+    assert.equal(setupEnvironment.pnpm_config_pm_on_fail, 'ignore');
     const install = steps.find(step => step.run?.includes('pnpm install --frozen-lockfile'));
     assert.equal(install['working-directory'], directory);
   }
