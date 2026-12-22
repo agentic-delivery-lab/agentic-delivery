@@ -263,7 +263,7 @@ function singleLine(value) {
 }
 
 export function formatPullRequestBody({ issue, repository, plan, summary, validation, runUrl, evidence }) {
-  return `## Summary
+  const body = `## Summary
 
 ${summary}
 
@@ -315,6 +315,9 @@ ${evidenceMarker(evidence)}
 - [x] Tests, documentation, release notes, and operational guidance are updated where needed.
 - [x] Security, privacy, compatibility, deployment, and rollback effects are assessed.
 - [x] This pull request contains no secrets, unnecessary personal data, or sensitive logs.`;
+  // Saved plans and validation summaries also become visible PR text.
+  checkPublicationText('Delivery publication', body.replace(/<!--[\s\S]*?-->/g, ''));
+  return body;
 }
 
 async function evidenceCheckpoint(auditFile) {

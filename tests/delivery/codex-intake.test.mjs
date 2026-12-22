@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import { intakeEvent, normalizeOriginEvent, redact, checkPublicationText, deliveryExitCode } from '../../scripts/codex-delivery.mjs';
+import { intakeEvent, normalizeOriginEvent, redact, checkPublicationText, formatPullRequestBody, deliveryExitCode } from '../../scripts/codex-delivery.mjs';
 import { invocationEnvelope, packRepositoryDispatchClientPayload } from '../../scripts/lib/agent-invocation.mjs';
 import { validateEventEnvelope } from '../../scripts/lib/control-plane-contracts.mjs';
 
@@ -155,4 +155,14 @@ test('awaiting-human is a successful boundary while technical pause remains a fa
   assert.equal(deliveryExitCode('ignored'),0);
   assert.equal(deliveryExitCode('ready'),0);
   assert.equal(deliveryExitCode('paused'),1);
+});
+
+test('rejects closing directives carried into the PR by a saved plan or validation', () => {
+  const input = {
+    issue: 7, plan: { plan: 'Implement the approved change.' }, summary: 'Implemented the change.',
+    validation: 'Tests passed.', runUrl: 'https://github.com/example/repo/actions/runs/1', evidence: { schemaVersion: 3 },
+  };
+  assert.match(formatPullRequestBody(input), /Source issue: Refs #7/);
+  assert.throws(() => formatPullRequestBody({ ...input, plan: { plan: 'Closes #7' } }), /closing directives/);
+  assert.throws(() => formatPullRequestBody({ ...input, validation: 'Resolves #7' }), /closing directives/);
 });
