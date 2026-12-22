@@ -86,6 +86,32 @@ test('coordination uses the complete native hierarchy and requires accepted comp
   await assert.rejects(readCoordinationChildren({ ...options, api: async () => null }), /could not be read/);
 });
 
+test('a reopened descendant prevents its immediate parent from being accepted as complete', async () => {
+  const repository = 'owner/repo';
+  const repositoryUrl = `https://api.github.com/repos/${repository}`;
+  const child = (number) => ({ id: number + 100, number, repository_url: repositoryUrl });
+  const records = new Map([
+    [8, { ...child(8), state: 'closed', state_reason: 'completed', stage: 'done' }],
+    [9, { ...child(9), state: 'closed', state_reason: 'completed', stage: 'done' }],
+  ]);
+  const hierarchy = new Map([[7, [8]], [8, [9]]]);
+  const api = async (route) => {
+    const match = route.match(/^\/issues\/(\d+)\/sub_issues\?per_page=100&page=1$/);
+    if (match) return (hierarchy.get(Number(match[1])) ?? []).map(child);
+    return records.get(Number(route.split('/').at(-1)));
+  };
+  const options = { api, repository,
+    readControlPlane: async (number) => ({ stage: records.get(number).stage }),
+    classify: (issue) => ({ lifecycleStage: issue.stage, fieldPresence: { lifecycleStage: true }, workTypeSource: 'native' }),
+  };
+  assert.equal((await readCoordinationChildren({ ...options, parent: 8 }))[0].state, 'done');
+  records.set(9, { ...records.get(9), state: 'open', state_reason: null, stage: 'execution' });
+  assert.equal((await readCoordinationChildren({ ...options, parent: 8 }))[0].state, 'execution');
+  // The immediate parent must leave Done until its reopened child is accepted again.
+  records.set(8, { ...records.get(8), state: 'open', state_reason: null, stage: 'requirements' });
+  assert.equal((await readCoordinationChildren({ ...options, parent: 7 }))[0].state, 'requirements');
+});
+
 test('lifecycle action identities survive retries and distinguish later visits', async () => {
   const state = {};
   const save = async () => {};
