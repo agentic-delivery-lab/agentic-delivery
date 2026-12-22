@@ -3,6 +3,8 @@
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
 
+const nativeHost = process.env.ADL_NATIVE_QUEUED_TEST === '1';
+
 const virtual = {
   host: 'data:text/javascript,' + encodeURIComponent('export const createHostExecution = () => undefined;'),
   delivery: 'data:text/javascript,' + encodeURIComponent('export const deliver = (...args) => globalThis.adlFixtureDeliver(...args);'),
@@ -16,7 +18,7 @@ registerHooks({
       if (specifier === './codex-delivery.mjs') return { url:virtual.delivery, shortCircuit:true };
       if (specifier === './lib/validation-profile.mjs') return { url:virtual.profile, shortCircuit:true };
     }
-    if (context.parentURL?.endsWith('/scripts/lib/operation-host-admission.mjs') && specifier === './operation-host-execution.mjs')
+    if (!nativeHost && context.parentURL?.endsWith('/scripts/lib/operation-host-admission.mjs') && specifier === './operation-host-execution.mjs')
       return { url:virtual.host, shortCircuit:true };
     return next(specifier, context);
   },
@@ -27,7 +29,7 @@ registerHooks({
       ['await readAdmission(request)', 'await globalThis.adlFixtureAdmission(request)'],
       ['await readAdmission(input)', 'await globalThis.adlFixtureAdmission(input)'],
       ['confirmHostExecutionShutdown({', 'globalThis.adlFixtureShutdown({'],
-    ]) {
+    ].slice(nativeHost ? 2 : 0)) {
       if (!source.includes(from)) throw new Error('Qualification hook no longer matches host adapter.');
       source = source.replace(from,to);
     }
