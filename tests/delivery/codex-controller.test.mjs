@@ -76,15 +76,15 @@ test('uses the global GitHub issue-comment route for conversation comments', () 
   assert.equal(invocationSourceRoute({ sourceKind: 'pull_request_review_comment', sourceId: '7', pullRequestNumber: '44' }), '/pulls/comments/7');
 });
 
-async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'codex-controller-'));
+async function fixture(t, { rootParent = tmpdir(), stateParent } = {}) {
+  const root = await mkdtemp(path.join(rootParent, 'codex-controller-'));
   t.after(() => rm(root, {recursive:true, force:true}));
   const origin = path.join(root, 'origin');
   await exec('git', ['init', '--initial-branch=main', origin]);
   await writeFile(path.join(origin, 'README.md'), '# Fixture\n');
   await exec('git', ['-C', origin, 'add', '.']);
   await exec('git', ['-C', origin, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'docs: 📝 initialize fixture']);
-  const stateRoot = path.join(root, 'state');
+  const stateRoot = path.join(stateParent ?? root, 'state');
   const issueRoot = path.join(stateRoot, '101', '7');
   const workspace = path.join(issueRoot, 'workspace');
   const eventFile = path.join(root, 'event.json');
@@ -246,7 +246,7 @@ async function fixture(t) {
         return {status:'completed',text:JSON.stringify(faults.questions ? {...plan,status:'needs_input',questions:['Which file?']} : plan)};
       }
       if (phase === 'refine' && faults.refinement) return {status:'completed',text:JSON.stringify(faults.refinement)};
-      await writeFile(path.join(workspace, 'result.txt'), 'implemented\n');
+      if (!faults.supervisedWrite) await writeFile(path.join(workspace, 'result.txt'), 'implemented\n');
       await onProgress('Created result.txt; checking the result.');
       if (faults.closeDuringTurn) faults.sourceState = 'closed';
       if (faults.editDuringTurn) faults.sourceBody = 'Create a different file instead.';
@@ -2164,7 +2164,11 @@ test('queued controller recovery uses the PostgreSQL ledger and host journal', {
   const db = operationTestDatabase({ databaseUrl: process.env.AGENTIC_CONTROLLER_OPERATION_TEST_DATABASE_URL,
     socket: process.env.AGENTIC_CONTROLLER_OPERATION_TEST_SOCKET });
   await db.migrateBudgetFixture();
-  const f = await fixture(t);
+  const nativeHost = process.env.ADL_NATIVE_QUEUED_TEST === '1'
+    ? await import('../helpers/native-queued-host.mjs').then(module => module.nativeQueuedHost())
+    : null;
+  const f = await fixture(t, nativeHost?.fixtureOptions);
+  if (nativeHost) await nativeHost.attachFixture(f);
   const controllerCommit = (await exec('git', ['-C', path.resolve(import.meta.dirname, '../..'), 'rev-parse', 'HEAD'])).stdout.trim();
   const context = contextFixture({ repository:'fixture/repo', repositoryId:101, issueNumber:7, issueNodeId:'I_7' });
   const scope = { operationId:randomUUID(), repositoryId:'101', issue:7, controllerCommit,
@@ -2178,9 +2182,10 @@ test('queued controller recovery uses the PostgreSQL ledger and host journal', {
   const fence = run => ({ replayKey, leaseToken:run + ':1', workflowRunId:String(run), workflowRunAttempt:1 });
   const identity = owner => ({ originRepository:'fixture/repo', originRepositoryId:'101', sourceIssueNumber:7,
     controllerCommit, workflowRunId:owner.workflowRunId, workflowRunAttempt:1 });
-  const hostRoot = path.join(f.root, 'host-journal');
-  const executionRoot = path.join(f.root, 'execution');
-  await mkdir(executionRoot);
+  const hostRoot = nativeHost?.hostRoot ?? path.join(f.root, 'host-journal');
+  const executionRoot = nativeHost?.executionRoot ?? path.join(f.root, 'execution');
+  if (nativeHost) await nativeHost.pinExecutable(admission.manifest);
+  else await mkdir(executionRoot);
   const supervisor = fileURLToPath(new URL('../../scripts/lib/host_operation_supervisor.py', import.meta.url));
   // The host journal is real. Only GitHub token revocation is substituted.
   const journal = async (action, owner) => {
@@ -2188,20 +2193,24 @@ test('queued controller recovery uses the PostgreSQL ledger and host journal', {
 import importlib.util,sys
 s=importlib.util.spec_from_file_location('supervisor',sys.argv[1])
 m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
-h=m.HostOperationSupervisor(sys.argv[2],sys.argv[3],revoke=lambda token: None)
-action,operation,scope,fence=sys.argv[4:]
+action,operation,scope,fence,native=sys.argv[4:]
+def revoke_fixture_token(token):
+ expected = 'ghs_' + ('b' if native == 'true' and fence == '2:1' else 'a') * 36
+ if token != expected:
+  raise ValueError('Wrong fixture token for this receipt fence')
+h=m.HostOperationSupervisor(sys.argv[2],sys.argv[3],revoke=revoke_fixture_token)
 if action=='prepare':
  h.prepare(operation,scope,fence)
  h.record_token(operation,scope,fence,'ghs_'+'a'*36)
 else:
  h.settle(operation,scope,fence)
-`, supervisor, hostRoot, executionRoot, action, scope.operationId, hostRecoveryScope(scope, owner), owner.leaseToken]);
+`, supervisor, hostRoot, executionRoot, action, scope.operationId, hostRecoveryScope(scope, owner), owner.leaseToken, String(Boolean(nativeHost))]);
   };
   const admit = async owner => {
     await receipts.ensureControllerReceipt(replayKey);
     assert.equal((await receipts.claimController(replayKey, { leaseToken:owner.leaseToken })).status, 'claimed');
     await receipts.recordControllerIdentity(replayKey, { leaseToken:owner.leaseToken, identity:identity(owner) });
-    await journal('prepare', owner);
+    if (!nativeHost) await journal('prepare', owner);
   };
   const { dispatchEnvelopeSignature, packRepositoryDispatchClientPayload, bodyDigest } = await import('../../scripts/lib/agent-invocation.mjs');
   const { deliverQueuedOperation } = await import('../../scripts/queued-operation-delivery.mjs');
@@ -2236,7 +2245,7 @@ else:
   globalThis.adlFixtureAdmission = async ({ scope:s, fence:owner, actor, manifest }) => {
     const attestation = { schemaVersion:1, scope:s, fence:owner, actor, runtimeSha256:s.runtimeSha256,
       ownerApprovalSha256:createHash('sha256').update(JSON.stringify(approved)).digest('hex'),
-      mode, hostRoot, executionRoot, codexHome:path.join(f.root,'codex-home'),
+      mode, hostRoot, executionRoot, codexHome:nativeHost?.codexHome ?? path.join(f.root,'codex-home'),
       isolationVerified:true, immutableVerified:true, expiresAt:approved.expiresAt };
     const result = verifySignedHostAdmission({ scope:s, fence:owner, actor, manifest,
       ownerEnvelope:signed(approved,ownerKeys.privateKey), hostEnvelope:signed(attestation,hostKeys.privateKey),
@@ -2260,6 +2269,7 @@ else:
     await writeFile(f.env.GITHUB_EVENT_PATH, JSON.stringify({ repository:{id:101,full_name:'fixture/repo'},
       client_payload:packRepositoryDispatchClientPayload(envelope), ...(comment ? {comment:{id:211,body:'continue',
         user:{login:'maintainer',type:'User'},author_association:'OWNER'}} : {}) }));
+    if (nativeHost) await nativeHost.provision({ scope, fence:owner, mode, manifest:admission.manifest });
     return deliverQueuedOperation({ env:f.env, client:db.client, scope, fence:owner, manifest:admission.manifest });
   };
   try {
@@ -2297,6 +2307,7 @@ else:
       controller_attempts:after.controllerAttemptCount });
     const owners = await db.client.query('SELECT count(*) AS count FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid', [scope.operationId]);
     assert.equal(Number(owners[0].count), 0);
+    if (nativeHost) await nativeHost.verify({ scope, fences:[first,next], before, after, db });
   } finally {
     for (const key of ['adlFixtureProfile','adlFixtureDeliver','adlFixtureAdmission','adlFixtureShutdown']) delete globalThis[key];
     await db.databaseQuery('DELETE FROM public.delivery_operation_execution_owners WHERE operation_id=$1::uuid', [scope.operationId]);
