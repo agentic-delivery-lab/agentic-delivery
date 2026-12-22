@@ -373,8 +373,7 @@ export async function classifyAndRoute({
     const actor = env.GITHUB_TRIGGERING_ACTOR || env.GITHUB_ACTOR;
     let actorAllowed = false;
     if (actor === AGENT_BOT_LOGIN) actorAllowed = await isVerifiedGeneratedChild();
-    else if (actor === 'github-actions[bot]') actorAllowed = true;
-    else if (actor) {
+    else if (actor && !actor.endsWith('[bot]')) {
       try { actorAllowed = ['admin', 'maintain', 'write'].includes((await api(`/collaborators/${encodeURIComponent(actor)}/permission`)).permission); }
       catch (error) { if (error.status !== 404) throw error; }
     }

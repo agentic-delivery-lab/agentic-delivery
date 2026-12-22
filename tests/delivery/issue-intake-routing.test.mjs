@@ -694,6 +694,13 @@ test('routes a changed linked child issue to its immediate coordinating parent',
   assert.equal(result.state, 'coordinating');
   assert.ok(calls.some((call) => call.route === '/issues/17'));
   assert.ok(!calls.some((call) => call.method === 'PUT'));
+  for (const actor of ['github-actions[bot]', 'other[bot]']) {
+    const result = await classifyAndRoute({
+      env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '42', GH_TOKEN: 'token', GITHUB_TRIGGERING_ACTOR: actor, GITHUB_EVENT_NAME: 'issues' },
+      event: { action: 'closed', issue: { number: 42 } }, fetchImpl, config,
+    });
+    assert.notEqual(result.route, 'coordinate', actor);
+  }
 });
 
 test('coordinates a native child outside the first page by its exact parent ID', async () => {

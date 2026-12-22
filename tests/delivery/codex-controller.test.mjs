@@ -86,6 +86,33 @@ test('coordination uses the complete native hierarchy and requires accepted comp
   await assert.rejects(readCoordinationChildren({ ...options, api: async () => null }), /could not be read/);
 });
 
+test('coordination reads every page and rejects incomplete child readback', async () => {
+  const children = Array.from({ length: 101 }, (_, index) => ({
+    id: index + 1000, number: index + 1, repository_url: 'https://api.github.com/repos/owner/repo',
+  }));
+  const pages = [];
+  const api = async (route) => {
+    const match = route.match(/^\/issues\/500\/sub_issues\?per_page=100&page=(\d+)$/);
+    if (match) {
+      const page = Number(match[1]);
+      pages.push(page);
+      return children.slice((page - 1) * 100, page * 100);
+    }
+    const number = Number(route.split('/').at(-1));
+    return { ...children[number - 1], state: 'closed', state_reason: 'completed' };
+  };
+  const options = { api, repository: 'owner/repo', parent: 500,
+    readControlPlane: async () => ({}),
+    classify: () => ({ lifecycleStage: 'done', fieldPresence: { lifecycleStage: true }, workTypeSource: 'native' }),
+  };
+  const result = await readCoordinationChildren(options);
+  assert.deepEqual(pages, [1, 2]);
+  assert.equal(result.length, 101);
+  assert.equal(result.at(-1).state, 'done');
+  await assert.rejects(readCoordinationChildren({ ...options, api: async (route) =>
+    route.endsWith('&page=1') ? children.slice(0, 100) : null }), /could not be read/);
+});
+
 test('a reopened descendant prevents its immediate parent from being accepted as complete', async () => {
   const repository = 'owner/repo';
   const repositoryUrl = `https://api.github.com/repos/${repository}`;
