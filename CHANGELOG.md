@@ -9,11 +9,6 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Security
-
-- Update the pinned pnpm and transitive es-toolkit versions to address the
-  reported critical and high dependency advisories.
-
 ### Added
 
 - Add a bounded scheduled receipt-retirement workflow and an owner-controlled
@@ -897,6 +892,9 @@ they do not authorize migration, alter that issue's scope, or close it.
 - [Issue #42](https://github.com/agentic-delivery-lab/agentic-delivery/issues/42) removes the repository-local issue-form files after the equivalent organization defaults were published and verified.
 
 ### Security
+
+- Update the pinned pnpm and transitive es-toolkit versions to address the
+  reported critical and high dependency advisories.
 
 - Update the locked Ajv URI parser, `fast-uri`, from 3.1.7 to the stock upstream
   3.1.9 release to address four URI-normalization advisories. Direct dependency

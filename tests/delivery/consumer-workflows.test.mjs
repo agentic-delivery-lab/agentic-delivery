@@ -287,3 +287,18 @@ test('an explicit Architecture fixture cannot fall back to another checkout', as
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('pinned checkout setup is independent of the caller package manager', async () => {
+  for (const [file, job, directory] of [
+    ['agentic-delivery-architecture-review.yml', 'architecture-contract', 'architecture'],
+    ['agentic-delivery-quality.yml', 'control-plane-contract', 'control-plane'],
+  ]) {
+    const workflow = parseRepositoryYaml(await readFile(path.join(repositoryRoot, '.github/workflows', file), 'utf8'));
+    const steps = workflow.jobs[job].steps;
+    const setup = steps.find(step => step.uses?.startsWith('pnpm/setup@'));
+    assert.equal(setup.with['package-json-file'], directory + '/package.json');
+    assert.equal(setup.env.pnpm_config_pm_on_fail, 'ignore');
+    const install = steps.find(step => step.run?.includes('pnpm install --frozen-lockfile'));
+    assert.equal(install['working-directory'], directory);
+  }
+});

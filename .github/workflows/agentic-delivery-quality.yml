@@ -37,13 +37,17 @@ jobs:
 
       - name: Set up pnpm and Node.js
         uses: pnpm/setup@84cb39b217b10273981911c288cd62326dc7c6d2 # v2
+        # The selected checkout may pin a different pnpm than the workspace root.
+        env:
+          pnpm_config_pm_on_fail: ignore
         with:
           runtime: node@24
           package-json-file: control-plane/package.json
           install: false
 
       - name: Install pinned controller dependencies
-        run: pnpm --dir control-plane install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: control-plane
 
       - name: Validate the pinned Control Plane contract
         run: |

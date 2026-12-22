@@ -24,13 +24,17 @@ jobs:
 
       - name: Set up pnpm and Node.js
         uses: pnpm/setup@84cb39b217b10273981911c288cd62326dc7c6d2 # v2
+        # The selected checkout may pin a different pnpm than the workspace root.
+        env:
+          pnpm_config_pm_on_fail: ignore
         with:
           runtime: node@24
           install: false
           package-json-file: dispatch-boundary/package.json
 
       - name: Install trusted observation validator dependencies
-        run: pnpm --dir dispatch-boundary install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: dispatch-boundary
 
       - name: Normalize the wrapped event for the pinned controller reader
         id: normalized-event

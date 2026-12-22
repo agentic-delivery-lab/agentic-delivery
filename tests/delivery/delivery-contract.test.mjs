@@ -103,7 +103,7 @@ test('delivery tooling uses pnpm and portable ESM entry points', async () => {
   assert.ok(architectureReview.includes('agentic-delivery-lab/agentic-delivery-architecture'));
   assert.ok(architectureReview.includes('validate-architecture-release.mjs'));
   assert.ok(architectureReview.includes('validate-conformance-request.mjs'));
-  assert.ok(architectureReview.includes('pnpm --dir architecture architecture:check'));
+  assert.ok(architectureReview.includes('run: pnpm architecture:check\n        working-directory: architecture'));
   assert.ok(!architectureReview.includes('secrets: inherit'));
   const invocation = parseRepositoryYaml(await text('.github/workflows/agent-invocation.yml'), 'agent invocation workflow');
   assert.deepEqual(invocation.on.repository_dispatch.types, ['agent_invocation']);
@@ -142,7 +142,7 @@ test('delivery tooling uses pnpm and portable ESM entry points', async () => {
   assert.ok(observationStepIndex(pinValidation.name) < observationStepIndex(pinnedCheckout.name));
   assert.ok(observationStepIndex(pinnedCheckout.name) < observationStepIndex(pinnedValidation.name));
   assert.doesNotMatch(observationText, /github\.event\.client_payload.*controller\.commit/);
-  assert.ok(observationText.includes('pnpm --dir dispatch-boundary install --frozen-lockfile --ignore-scripts'));
+  assert.ok(observationText.includes('run: pnpm install --frozen-lockfile --ignore-scripts\n        working-directory: dispatch-boundary'));
   assert.ok(observationText.includes('pnpm --dir controller install --frozen-lockfile --ignore-scripts'));
   assert.ok(observationText.includes('path: controller'));
   assert.ok(observationText.includes('node controller/scripts/validate-observation-event.mjs dispatch-boundary'));
