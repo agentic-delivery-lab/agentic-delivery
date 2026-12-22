@@ -81,7 +81,7 @@ test('lifecycle preflight stops an invalid pnpm policy before the command body',
   await writeFile(path.join(repositoryRoot, 'package.json'), JSON.stringify({
     name: 'wiring-fixture',
     private: true,
-    packageManager: 'pnpm@12.3.4',
+    packageManager: 'pnpm@12.10.0',
     scripts: {
       preprobe: 'node scripts/validate-toolchain.mjs',
       probe: 'node scripts/probe.mjs',

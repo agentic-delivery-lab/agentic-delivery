@@ -25,6 +25,9 @@ jobs:
     env:
       GIT_NO_REPLACE_OBJECTS: '1'
       GIT_NO_LAZY_FETCH: '1'
+      # Use the version installed from the pinned Architecture manifest.
+      # Do not switch to the caller's workspace package manager mid-command.
+      pnpm_config_pm_on_fail: ignore
     steps:
       - name: Check out the participating repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -61,8 +64,16 @@ jobs:
           package-json-file: architecture/package.json
           install: false
 
+      - name: Verify the pinned Architecture package manager
+        working-directory: architecture
+        run: |
+          set -euo pipefail
+          expected=$(node -p "require('./package.json').packageManager.replace(/^pnpm@/, '')")
+          test "$(pnpm --version)" = "$expected"
+
       - name: Install pinned Architecture dependencies
-        run: pnpm --dir architecture install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: architecture
 
       - name: Read the pinned validation sources
         id: validation-sources
@@ -223,7 +234,8 @@ jobs:
           pnpm architecture:prepare
 
       - name: Validate Architecture Authority
-        run: pnpm --dir architecture architecture:check
+        run: pnpm architecture:check
+        working-directory: architecture
 
       - name: Compute the immutable Architecture content digest
         id: architecture-digest

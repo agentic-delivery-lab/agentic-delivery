@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { mkdtemp, readFile, writeFile, mkdir, rm, access, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { deliver, invocationSourceRoute, ensureChildIssueLinked, prepareTransitionAction, isObservedPendingTransition } from '../../scripts/codex-delivery.mjs';
+import { deliver, invocationSourceRoute, ensureChildIssueLinked, prepareLinkedChild, readCoordinationChildren, prepareTransitionAction, isObservedPendingTransition } from '../../scripts/codex-delivery.mjs';
 import { validatePullRequestBody } from '../../scripts/validate-pull-request-body.mjs';
 import { ACTIVE_TIME_LIMIT_MS, createActiveTimeAllowance, reserveActiveTime } from '../../scripts/lib/operation-active-time.mjs';
 import { currentOperationPolicyReference } from '../../scripts/lib/operation-budget-policy.mjs';
@@ -18,6 +18,126 @@ const exec = promisify(execFile);
 const plan = {status:'ready', kind:'requirements', summary:'Add the requested file.', plan:'Add result.txt and verify it.', tasks:['Add result.txt.'], questions:[], changeType:'feat', title:'feat: ✨ add requested file'};
 const SESSION_ID = '019fb023-24b8-7881-9119-509f078b610e';
 const REPLACEMENT_SESSION_ID = '019fb023-24b8-7881-9119-509f078b611f';
+
+test('links a child before assigning its native type and verifies the result', async () => {
+  const child = { id: 12, number: 8 };
+  const nativeType = { id: 'IT_task' };
+  let linked = false;
+  let type = null;
+  const actions = [];
+  const options = { parent: 7, child, nativeType, actionId: 'link:8',
+    readControlPlane: async () => ({ issueType: type }),
+    publishApi: async (_route, method) => {
+      if (method) { actions.push('link'); linked = true; return {}; }
+      return linked ? [child] : [];
+    },
+    assignType: async () => { assert.equal(linked, true); actions.push('type'); type = nativeType; },
+  };
+  await prepareLinkedChild(options);
+  assert.deepEqual(actions, ['link', 'type']);
+  await assert.rejects(prepareLinkedChild({ ...options, readControlPlane: async () => ({ parent: { number: 99 } }) }), /another parent/);
+  await assert.rejects(prepareLinkedChild({ ...options, readControlPlane: async () => ({ issueType: { id: 'wrong' } }) }), /unexpected native type/);
+  await assert.rejects(prepareLinkedChild({ ...options, readControlPlane: async () => ({ issueType: null }), assignType: async () => {} }), /could not be confirmed/);
+});
+
+test('a previously typed child is never rewritten or linked without verified lineage', async () => {
+  const child = { id: 12, number: 8 };
+  let linked = false;
+  let body = 'Child goal';
+  const actions = [];
+  const options = { parent: 7, child, nativeType: { id: 'IT_task' }, actionId: 'link:8',
+    readControlPlane: async () => ({ issueType: { id: 'IT_task' } }),
+    assignType: async () => { throw new Error('Must not replace the type'); },
+    publishApi: async (route, method, data) => {
+      if (route.includes('/sub_issues')) {
+        if (method) { linked = true; actions.push('link'); }
+        return linked ? [child] : [];
+      }
+      if (method === 'PATCH') { assert.equal(linked, true); body = data.body; actions.push('edit'); }
+      return { body };
+    },
+  };
+  await assert.rejects(prepareLinkedChild(options), /no verified native parent/);
+  assert.deepEqual(actions, []);
+  await prepareLinkedChild({ ...options, readControlPlane: async () => ({ issueType: { id: 'IT_task' }, parent: { number: 7 } }) });
+  assert.deepEqual(actions, ['link']);
+  assert.equal(body, 'Child goal');
+});
+
+test('coordination uses the complete native hierarchy and requires accepted completion', async () => {
+  const children = [1, 2, 3].map((number) => ({ id: number + 10, number, repository_url: 'https://api.github.com/repos/owner/repo' }));
+  const records = [
+    { state: 'closed', state_reason: 'completed', stage: 'done' },
+    { state: 'closed', state_reason: 'not_planned', stage: 'done' },
+    { state: 'open', state_reason: null, stage: 'acceptance' },
+  ];
+  const api = async (route) => {
+    if (route === '/issues/7/sub_issues?per_page=100&page=1') return children;
+    const number = Number(route.split('/').at(-1));
+    return { ...children[number - 1], ...records[number - 1] };
+  };
+  const options = { api, repository: 'owner/repo', parent: 7, savedChildren: [children[0]],
+    readControlPlane: async (number) => ({ stage: records[number - 1].stage }),
+    classify: (issue) => ({ lifecycleStage: issue.stage, fieldPresence: { lifecycleStage: true }, workTypeSource: 'native' }),
+  };
+  assert.deepEqual((await readCoordinationChildren(options)).map((child) => child.state), ['done', 'unconfirmed', 'acceptance']);
+  await assert.rejects(readCoordinationChildren({ ...options, savedChildren: [{ id: 99, number: 99 }] }), /hierarchy/);
+  await assert.rejects(readCoordinationChildren({ ...options, api: async () => [{ ...children[0], repository_url: 'https://api.github.com/repos/other/repo' }] }), /repository or identity/);
+  await assert.rejects(readCoordinationChildren({ ...options, api: async () => null }), /could not be read/);
+});
+
+test('coordination reads every page and rejects incomplete child readback', async () => {
+  const children = Array.from({ length: 101 }, (_, index) => ({
+    id: index + 1000, number: index + 1, repository_url: 'https://api.github.com/repos/owner/repo',
+  }));
+  const pages = [];
+  const api = async (route) => {
+    const match = route.match(/^\/issues\/500\/sub_issues\?per_page=100&page=(\d+)$/);
+    if (match) {
+      const page = Number(match[1]);
+      pages.push(page);
+      return children.slice((page - 1) * 100, page * 100);
+    }
+    const number = Number(route.split('/').at(-1));
+    return { ...children[number - 1], state: 'closed', state_reason: 'completed' };
+  };
+  const options = { api, repository: 'owner/repo', parent: 500,
+    readControlPlane: async () => ({}),
+    classify: () => ({ lifecycleStage: 'done', fieldPresence: { lifecycleStage: true }, workTypeSource: 'native' }),
+  };
+  const result = await readCoordinationChildren(options);
+  assert.deepEqual(pages, [1, 2]);
+  assert.equal(result.length, 101);
+  assert.equal(result.at(-1).state, 'done');
+  await assert.rejects(readCoordinationChildren({ ...options, api: async (route) =>
+    route.endsWith('&page=1') ? children.slice(0, 100) : null }), /could not be read/);
+});
+
+test('a reopened descendant prevents its immediate parent from being accepted as complete', async () => {
+  const repository = 'owner/repo';
+  const repositoryUrl = `https://api.github.com/repos/${repository}`;
+  const child = (number) => ({ id: number + 100, number, repository_url: repositoryUrl });
+  const records = new Map([
+    [8, { ...child(8), state: 'closed', state_reason: 'completed', stage: 'done' }],
+    [9, { ...child(9), state: 'closed', state_reason: 'completed', stage: 'done' }],
+  ]);
+  const hierarchy = new Map([[7, [8]], [8, [9]]]);
+  const api = async (route) => {
+    const match = route.match(/^\/issues\/(\d+)\/sub_issues\?per_page=100&page=1$/);
+    if (match) return (hierarchy.get(Number(match[1])) ?? []).map(child);
+    return records.get(Number(route.split('/').at(-1)));
+  };
+  const options = { api, repository,
+    readControlPlane: async (number) => ({ stage: records.get(number).stage }),
+    classify: (issue) => ({ lifecycleStage: issue.stage, fieldPresence: { lifecycleStage: true }, workTypeSource: 'native' }),
+  };
+  assert.equal((await readCoordinationChildren({ ...options, parent: 8 }))[0].state, 'done');
+  records.set(9, { ...records.get(9), state: 'open', state_reason: null, stage: 'execution' });
+  assert.equal((await readCoordinationChildren({ ...options, parent: 8 }))[0].state, 'execution');
+  // The immediate parent must leave Done until its reopened child is accepted again.
+  records.set(8, { ...records.get(8), state: 'open', state_reason: null, stage: 'requirements' });
+  assert.equal((await readCoordinationChildren({ ...options, parent: 7 }))[0].state, 'requirements');
+});
 
 test('lifecycle action identities survive retries and distinguish later visits', async () => {
   const state = {};

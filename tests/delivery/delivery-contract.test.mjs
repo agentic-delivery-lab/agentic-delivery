@@ -8,7 +8,7 @@ import { parseRepositoryYaml } from '../../scripts/lib/yaml.mjs';
 const repositoryRoot = path.resolve(import.meta.dirname, '../..');
 
 async function text(relativePath) {
-  return readFile(path.join(repositoryRoot, relativePath), 'utf8');
+  return (await readFile(path.join(repositoryRoot, relativePath), 'utf8')).replace(/\r\n/g, '\n');
 }
 
 test('delivery tooling uses pnpm and portable ESM entry points', async () => {
@@ -39,7 +39,7 @@ test('delivery tooling uses pnpm and portable ESM entry points', async () => {
   ]) await access(path.join(repositoryRoot, relativePath));
 
   const packageJson = JSON.parse(await text('package.json'));
-  assert.equal(packageJson.packageManager, 'pnpm@12.3.4');
+  assert.equal(packageJson.packageManager, 'pnpm@12.10.0');
   assert.equal(packageJson.scripts['branch:start'], 'node scripts/start-issue-branch.mjs');
   assert.equal(packageJson.scripts['lint:branch'], 'node scripts/validate-branch-name.mjs');
   assert.equal(packageJson.scripts['lint:commits'], 'node scripts/validate-commit-range.mjs');
@@ -103,8 +103,14 @@ test('delivery tooling uses pnpm and portable ESM entry points', async () => {
   assert.ok(architectureReview.includes('agentic-delivery-lab/agentic-delivery-architecture'));
   assert.ok(architectureReview.includes('validate-architecture-release.mjs'));
   assert.ok(architectureReview.includes('validate-conformance-request.mjs'));
-  assert.ok(architectureReview.includes('pnpm --dir architecture architecture:check'));
+  assert.ok(architectureReview.includes('run: pnpm architecture:check\n        working-directory: architecture'));
   assert.ok(!architectureReview.includes('secrets: inherit'));
+  const architectureWorkflow = parseRepositoryYaml(architectureReview, 'architecture review workflow');
+  const architectureJob = architectureWorkflow.jobs['architecture-contract'];
+  assert.equal(architectureJob.env.pnpm_config_pm_on_fail, 'ignore');
+  const verifyArchitectureManager = architectureJob.steps.find(step => step.name === 'Verify the pinned Architecture package manager');
+  assert.equal(verifyArchitectureManager['working-directory'], 'architecture');
+  assert.match(verifyArchitectureManager.run, /test "\$\(pnpm --version\)" = "\$expected"/);
   const invocation = parseRepositoryYaml(await text('.github/workflows/agent-invocation.yml'), 'agent invocation workflow');
   assert.deepEqual(invocation.on.repository_dispatch.types, ['agent_invocation']);
   assert.equal(invocation.jobs.intake.uses, './.github/workflows/issue-intake.yml');
@@ -142,7 +148,7 @@ test('delivery tooling uses pnpm and portable ESM entry points', async () => {
   assert.ok(observationStepIndex(pinValidation.name) < observationStepIndex(pinnedCheckout.name));
   assert.ok(observationStepIndex(pinnedCheckout.name) < observationStepIndex(pinnedValidation.name));
   assert.doesNotMatch(observationText, /github\.event\.client_payload.*controller\.commit/);
-  assert.ok(observationText.includes('pnpm --dir dispatch-boundary install --frozen-lockfile --ignore-scripts'));
+  assert.ok(observationText.includes('run: pnpm install --frozen-lockfile --ignore-scripts\n        working-directory: dispatch-boundary'));
   assert.ok(observationText.includes('pnpm --dir controller install --frozen-lockfile --ignore-scripts'));
   assert.ok(observationText.includes('path: controller'));
   assert.ok(observationText.includes('node controller/scripts/validate-observation-event.mjs dispatch-boundary'));
@@ -154,7 +160,7 @@ test('delivery tooling uses pnpm and portable ESM entry points', async () => {
   const docs = await text('docs/delivery/README.md');
   assert.ok(docs.includes('pnpm branch:start'));
   assert.ok(docs.includes('pnpm lint:branch'));
-  assert.ok(docs.includes('npx get-pnpm 12.3.4'));
+  assert.ok(docs.includes('npx get-pnpm 12.10.0'));
   assert.ok(docs.includes('curl -fsSL https://get.pnpm.io/install.sh'));
   assert.ok(docs.includes('Invoke-WebRequest https://get.pnpm.io/install.ps1'));
 });

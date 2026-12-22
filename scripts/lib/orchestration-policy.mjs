@@ -2,7 +2,7 @@
 
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const TRIGGERS = new Set(['issue', 'comment', 'agent-invocation', 'child-event', 'manual']);
-const REQUIREMENTS = new Set(['valid-plan', 'resumable-session', 'unchanged-scope', 'lineage-root']);
+const REQUIREMENTS = new Set(['valid-plan', 'resumable-session', 'unchanged-scope', 'lineage-root', 'linked-children']);
 const APPROVED_MODELS = Object.freeze({
   'gpt-6-luna': ['low', 'medium', 'max'],
   'gpt-6-sol': ['high'],
@@ -184,6 +184,7 @@ function requirementsSatisfied(pattern, context) {
     if (requirement === 'resumable-session' && !sessionValid) return false;
     if (requirement === 'unchanged-scope' && (context.scopeChanged === true || context.plan?.scopeChanged === true)) return false;
     if (requirement === 'lineage-root' && context.lineage?.isRoot !== true) return false;
+    if (requirement === 'linked-children' && !list(context.lineage?.children).length) return false;
   }
   return true;
 }

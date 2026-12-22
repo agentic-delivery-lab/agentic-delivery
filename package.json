@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "Governance tooling for the agentic-delivery repository.",
-  "packageManager": "pnpm@12.3.4",
+  "packageManager": "pnpm@12.10.0",
   "engines": {
     "node": ">=24.0.0"
   },

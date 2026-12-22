@@ -122,6 +122,9 @@ jobs:
 
       - name: Set up Node.js and pnpm
         uses: pnpm/setup@84cb39b217b10273981911c288cd62326dc7c6d2 # v2
+        # The selected checkout may pin a different pnpm than the workspace root.
+        env:
+          pnpm_config_pm_on_fail: ignore
         with:
           runtime: node@24
           install: false
@@ -194,6 +197,9 @@ jobs:
       - name: Set up dispatch normalization runtime
         if: ${{ github.event_name == 'repository_dispatch' }}
         uses: pnpm/setup@84cb39b217b10273981911c288cd62326dc7c6d2 # v2
+        # The selected checkout may pin a different pnpm than the workspace root.
+        env:
+          pnpm_config_pm_on_fail: ignore
         with:
           runtime: node@24
           install: false

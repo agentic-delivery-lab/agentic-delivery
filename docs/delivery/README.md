@@ -134,18 +134,18 @@ bootstrap path.
 If pnpm is not installed, use the official cross-platform one-time bootstrap:
 
 ```text
-npx get-pnpm 12.3.4
+npx get-pnpm 12.10.0
 ```
 
 This is the only supported `npm`/`npx` exception after the migration. Optional
 exact-version standalone alternatives are:
 
 ```sh
-curl -fsSL https://get.pnpm.io/install.sh | env PNPM_VERSION=12.3.4 sh -
+curl -fsSL https://get.pnpm.io/install.sh | env PNPM_VERSION=12.10.0 sh -
 ```
 
 ```powershell
-$env:PNPM_VERSION="12.3.4"; Invoke-WebRequest https://get.pnpm.io/install.ps1 -UseBasicParsing | Invoke-Expression
+$env:PNPM_VERSION="12.10.0"; Invoke-WebRequest https://get.pnpm.io/install.ps1 -UseBasicParsing | Invoke-Expression
 ```
 
 Before the first supported repository command, run:
@@ -156,7 +156,7 @@ node scripts/validate-toolchain.mjs
 
 The preflight checks the exact pnpm executable, the repository lockfile and the
 strict 2,880-minute release-age policy. Run `pnpm --version` and make sure it
-reports `12.3.4` before continuing.
+reports `12.10.0` before continuing.
 
 The delivery workflow includes an internal Linux/macOS/Windows portability
 matrix. Local tooling support for all three platforms is confirmed only after

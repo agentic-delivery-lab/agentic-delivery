@@ -221,7 +221,7 @@ patterns:
     issue_types: [idea, feature, bug, task, requirements, architecture, implementation, validation]
     stages: [acceptance]
     triggers: [issue, comment, agent-invocation, child-event, manual]
-    requires: [lineage-root]
+    requires: [linked-children]
     steps: [coordinator]
     optional_steps: [requirements, architecture-decision, planner]
     forbidden_profiles: [implementer]

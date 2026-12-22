@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { parseRepositoryYaml } from './lib/yaml.mjs';
+import { AGENT_BOT_LOGIN } from './lib/agent-invocation.mjs';
 import { appConfiguration, githubAppTokenPermissions, GithubAppTokenProvider } from './lib/github-app.mjs';
 import { resolveReadOnlyRun } from './lib/intake-policy.mjs';
 import { bindIssueMetadataConfig, githubGraphqlApi, readIssueControlPlane, setIssueFields, setIssueType, validateOrganizationIssueFields } from './lib/issue-field-api.mjs';
@@ -88,11 +89,6 @@ export function githubApi({ repository, token, fetchImpl = fetch }) {
     if (!response.ok) throw apiError(method, route, response.status);
     return response.status === 204 ? null : response.json();
   };
-}
-
-function lineageParent(issue) {
-  const match = /^<!--\s*codex-lineage:v1\s+parent=([1-9][0-9]*)\s+key=[a-z0-9]+(?:-[a-z0-9]+)*\s*-->/.exec(String(issue?.body ?? '').trim());
-  return match ? match[1] : null;
 }
 
 async function issueConversation(api, issueNumber) {
@@ -349,8 +345,25 @@ export async function classifyAndRoute({
     await writeOutputs(result, env);
     return result;
   }
-  const parentNumber = !issueComment && ['edited', 'closed', 'reopened', 'typed', 'untyped'].includes(event?.action)
-    ? issue.parent?.number ?? lineageParent(issue) : null;
+  // A generated child can be opened before GitHub records its native parent.
+  // The marker can delay work, but never authorizes a relationship or a write.
+  if (graphql && /^<!--\s*codex-lineage:v1\s+parent=/.test(String(issue.body ?? '').trim()) && !issue.parent) {
+    metadata.route = 'hold';
+    metadata.reasons = [...metadata.reasons, 'The generated child is waiting for its native GitHub parent link.'];
+    const result = resultFor(issue, metadata);
+    await writeOutputs(result, env);
+    return result;
+  }
+  const isVerifiedGeneratedChild = async () => {
+    const marker = /^<!-- codex-lineage:v1 parent=([1-9][0-9]*) key=[a-z0-9]+(?:-[a-z0-9]+)* -->/.exec(String(issue.body ?? ''));
+    if (!graphql || !marker || issue.user?.login !== AGENT_BOT_LOGIN
+      || !issue.parent?.id || String(issue.parent.number) !== marker[1]) return false;
+    const parent = await readTrustedControlPlane(marker[1]);
+    return parent.id === issue.parent.id && parent.state === 'open'
+      && effectiveConfig.issue_types.some(type => type.native_name === parent.issueType?.name);
+  };
+  const parentNumber = !issueComment && ['closed', 'reopened'].includes(event?.action)
+    ? issue.parent?.number : null;
   if (parentNumber) {
     let parent = await api(`/issues/${parentNumber}`);
     if (graphql) {
@@ -359,12 +372,18 @@ export async function classifyAndRoute({
     const parentMetadata = classifyIssue({ issue: parent, config: effectiveConfig, eventKind: 'child-event', available });
     const actor = env.GITHUB_TRIGGERING_ACTOR || env.GITHUB_ACTOR;
     let actorAllowed = false;
-    if (typeof actor === 'string' && (actor === 'github-actions[bot]' || actor.endsWith('[bot]'))) actorAllowed = true;
-    else if (actor) {
+    if (actor === AGENT_BOT_LOGIN) actorAllowed = await isVerifiedGeneratedChild();
+    else if (actor && !actor.endsWith('[bot]')) {
       try { actorAllowed = ['admin', 'maintain', 'write'].includes((await api(`/collaborators/${encodeURIComponent(actor)}/permission`)).permission); }
       catch (error) { if (error.status !== 404) throw error; }
     }
-    if (actorAllowed && parent.state === 'open' && parentMetadata.lifecycleStage === 'acceptance') {
+    // The child's native parent ID is authoritative even when the parent has
+    // more children than the first GraphQL page. Comparing IDs also prevents
+    // a same-number issue in another repository from being accepted.
+    const linked = graphql
+      ? typeof issue.parent?.id === 'string' && issue.parent.id === parent.id
+      : (parent.subIssues ?? []).some((child) => String(child.number) === issueNumber);
+    if (actorAllowed && linked && parent.state === 'open' && parentMetadata.lifecycleStage === 'acceptance') {
       metadata = { ...parentMetadata, route: 'coordinate', reasons: [...parentMetadata.reasons, `Child issue #${issueNumber} changed; coordinate parent #${parentNumber}.`] };
       const result = resultFor({ ...parent, number: parentNumber }, metadata);
       await writeOutputs(result, env);
@@ -380,7 +399,9 @@ export async function classifyAndRoute({
 
   const actor = issueComment ? event.comment.user.login : env.GITHUB_TRIGGERING_ACTOR || env.GITHUB_ACTOR;
   let permission = 'none';
-  if (allowlistedInvocationBot) permission = 'write';
+  if (allowlistedInvocationBot || (!issueComment && env.GITHUB_EVENT_NAME === 'issues'
+    && event?.action === 'typed' && env.GITHUB_ACTOR === AGENT_BOT_LOGIN
+    && env.GITHUB_TRIGGERING_ACTOR === AGENT_BOT_LOGIN && await isVerifiedGeneratedChild())) permission = 'write';
   else if (actor) {
     try { permission = (await api(`/collaborators/${encodeURIComponent(actor)}/permission`)).permission; }
     catch (error) { if (error.status !== 404) throw error; }

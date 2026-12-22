@@ -655,6 +655,7 @@ test('routes a repository-writer clarification answer into refinement', async ()
 test('allows a writer to request a later refinement wave from a coordinating parent', async () => {
   const fixture = apiFixture({
     state: 'open', title: 'Feature: coordinate work', body: 'Use the research findings.',
+    subIssues: [{ number: 18, state: 'closed' }],
     labels: [{ name: 'type:feature' }, { name: 'state:coordinating' }],
   });
   const result = await classifyAndRoute({
@@ -669,16 +670,16 @@ test('allows a writer to request a later refinement wave from a coordinating par
   assert.equal(result.state, 'coordinating');
 });
 
-test('routes a changed child issue to its coordinating lineage root', async () => {
+test('routes a changed linked child issue to its immediate coordinating parent', async () => {
   const calls = [];
   const fetchImpl = async (url, options) => {
     const route = url.replace('https://api.github.com/repos/owner/repo', '');
     calls.push({ route, method: options.method });
     if (route === '/issues/42') return new Response(JSON.stringify({
-      number: 42, state: 'closed', body: '<!-- codex-lineage:v1 parent=17 key=implementation -->', labels: [{ name: 'type:implementation' }],
+      number: 42, state: 'closed', parent: { number: 17 }, body: 'Child work.', labels: [{ name: 'type:implementation' }],
     }), { status: 200 });
     if (route === '/issues/17') return new Response(JSON.stringify({
-      number: 17, state: 'open', title: 'Feature: coordinate work', body: 'Deliver the result.',
+      number: 17, state: 'open', title: 'Feature: coordinate work', body: 'Deliver the result.', parent: { number: 5 }, subIssues: [{ number: 42 }],
       labels: [{ name: 'type:feature' }, { name: 'state:coordinating' }],
     }), { status: 200 });
     if (route === '/collaborators/maintainer/permission') return new Response(JSON.stringify({ permission: 'write' }), { status: 200 });
@@ -693,6 +694,47 @@ test('routes a changed child issue to its coordinating lineage root', async () =
   assert.equal(result.state, 'coordinating');
   assert.ok(calls.some((call) => call.route === '/issues/17'));
   assert.ok(!calls.some((call) => call.method === 'PUT'));
+  for (const actor of ['github-actions[bot]', 'other[bot]']) {
+    const result = await classifyAndRoute({
+      env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '42', GH_TOKEN: 'token', GITHUB_TRIGGERING_ACTOR: actor, GITHUB_EVENT_NAME: 'issues' },
+      event: { action: 'closed', issue: { number: 42 } }, fetchImpl, config,
+    });
+    assert.notEqual(result.route, 'coordinate', actor);
+  }
+});
+
+test('coordinates a native child outside the first page by its exact parent ID', async () => {
+  const fields = ['lifecycle_stage', 'readiness'].map(key => ({
+    id: config.fields[key].id, name: config.fields[key].name, dataType: 'SINGLE_SELECT',
+    options: config.fields[key].options.map(({ id, name }) => ({ id, name })),
+  }));
+  const types = config.issue_types.map(type => ({ id: `IT_${type.id}`, name: type.native_name, isEnabled: true, pinnedFields: fields }));
+  const values = [['lifecycle_stage', 'acceptance'], ['readiness', 'waiting']].map(([key, optionId]) => ({
+    field: fields.find(field => field.id === config.fields[key].id), optionId,
+    value: config.fields[key].options.find(option => option.id === optionId).name,
+  }));
+  for (const parentId of ['I_17', 'I_other_repository']) {
+    const fetchImpl = async (url) => {
+      const route = url.replace('https://api.github.com/repos/owner/repo', '');
+      if (route === '/issues/142') return Response.json({ number: 142, state: 'closed', body: 'Child work.', labels: [] });
+      if (route === '/issues/17') return Response.json({ number: 17, state: 'open', title: 'Coordinate work', body: 'Deliver the result.', labels: [] });
+      if (route === '/collaborators/maintainer/permission') return Response.json({ permission: 'write' });
+      throw new Error(`Unexpected route ${route}`);
+    };
+    const controlPlaneReader = async ({ issueNumber }) => ({
+      organizationIssueFields: fields, organizationPinnedIssueFields: fields, organizationIssueTypes: types,
+      ...(Number(issueNumber) === 142
+        ? { id: 'I_142', number: 142, state: 'closed', parent: { id: parentId, number: 17 } }
+        : { id: 'I_17', number: 17, state: 'open', issueType: types.find(type => type.name === 'Feature'),
+          issueFieldValues: values, subIssues: Array.from({ length: 100 }, (_, index) => ({ number: index + 18 })) }),
+    });
+    const result = await classifyAndRoute({
+      env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '142', GH_TOKEN: 'token', GITHUB_TRIGGERING_ACTOR: 'maintainer', GITHUB_EVENT_NAME: 'issues' },
+      event: { action: 'closed', issue: { number: 142 } }, fetchImpl, graphqlImpl: async () => ({}), controlPlaneReader, config,
+    });
+    assert.equal(result.route, parentId === 'I_17' ? 'coordinate' : 'hold', JSON.stringify(result));
+    if (parentId === 'I_17') assert.equal(result.issue, '17');
+  }
 });
 
 for (const scenario of [
@@ -739,8 +781,8 @@ for (const scenario of [
   });
 }
 
-async function runUntypedReadbackFixture(mismatch = null, workType = 'task', route = 'plan', state = 'ready-for-plan') {
-  const fixture = apiFixture({ state: 'open', title: 'Deliver routing', body: 'Implement the approved routing plan.', labels: [] });
+async function runUntypedReadbackFixture(mismatch = null, workType = 'task', route = 'plan', state = 'ready-for-plan', options = {}) {
+  const fixture = apiFixture({ state: 'open', title: 'Deliver routing', body: options.body ?? 'Implement the approved routing plan.', labels: [] }, options.permission ?? 'write');
   const fields = ['lifecycle_stage', 'readiness'].map((key) => ({
     id: config.fields[key].id, name: config.fields[key].name, dataType: 'SINGLE_SELECT',
     options: config.fields[key].options.map(({ id, name }) => ({ id, name })),
@@ -773,13 +815,47 @@ async function runUntypedReadbackFixture(mismatch = null, workType = 'task', rou
     };
   };
   const result = await classifyAndRoute({
-    env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '17', GH_TOKEN: 'token', GITHUB_ACTOR: 'maintainer', GITHUB_EVENT_NAME: 'issues' },
+    env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '17', GH_TOKEN: 'token', GITHUB_ACTOR: options.actor ?? 'maintainer', GITHUB_TRIGGERING_ACTOR: options.triggeringActor ?? options.actor ?? 'maintainer', GITHUB_EVENT_NAME: 'issues' },
     event: { action: 'opened', issue: { number: 17 } },
     fetchImpl: fixture.fetchImpl, graphqlImpl: graphql, config,
     reasonRoute: modelRoute(route, workType, state),
   });
-  return { result, operations, issueType, values };
+  return { result, operations, issueType, values, calls: fixture.calls };
 }
+
+test('a generated child waits for its native parent before any classification write', async () => {
+  const { result, operations } = await runUntypedReadbackFixture(null, 'task', 'plan', 'ready-for-plan', {
+    body: '<!-- codex-lineage:v1 parent=8 key=task -->\nChild work',
+  });
+  assert.equal(result.route, 'hold');
+  assert.deepEqual(operations, ['read']);
+});
+
+test('only a typed, bot-created and natively linked child can use the automation exception', async () => {
+  const bot = 'agentic-delivery-lab-invoker-7f3a[bot]';
+  const fields = ['lifecycle_stage', 'readiness'].map(key => ({ id: config.fields[key].id, name: config.fields[key].name,
+    dataType: 'SINGLE_SELECT', options: config.fields[key].options.map(({ id, name }) => ({ id, name })) }));
+  const types = config.issue_types.map(type => ({ id: `IT_${type.id}`, name: type.native_name, isEnabled: true, pinnedFields: fields }));
+  for (const scenario of [{}, { author: 'someone' }, { parentId: 'other' }, { action: 'opened' }, { actor: 'other[bot]' }]) {
+    let routed = false;
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/issues/142')) return Response.json({ number: 142, state: 'open', user: { login: scenario.author ?? bot },
+        body: '<!-- codex-lineage:v1 parent=17 key=task -->\nChild work.', labels: [] });
+      if (url.includes('/comments')) return Response.json([]);
+      if (url.includes('/collaborators/')) return Response.json({}, { status: 404 });
+      throw new Error(`Unexpected request ${url}`);
+    };
+    const controlPlaneReader = async ({ issueNumber }) => ({ organizationIssueFields: fields, organizationPinnedIssueFields: fields,
+      organizationIssueTypes: types, ...(Number(issueNumber) === 142
+        ? { id: 'I_142', state: 'open', issueType: { name: 'Task' }, parent: { number: 17, id: scenario.parentId ?? 'I_17' } }
+        : { id: 'I_17', state: 'open', issueType: { name: 'Feature' } }) });
+    await classifyAndRoute({ env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '142', GH_TOKEN: 'token',
+      GITHUB_ACTOR: bot, GITHUB_TRIGGERING_ACTOR: scenario.actor ?? bot, GITHUB_EVENT_NAME: 'issues' },
+      event: { action: scenario.action ?? 'typed', issue: { number: 142 } }, fetchImpl, graphqlImpl: async () => ({}),
+      controlPlaneReader, config, reasonRoute: async () => { routed = true; throw new Error('test stops routing'); } });
+    assert.equal(routed, Object.keys(scenario).length === 0, JSON.stringify(scenario));
+  }
+});
 
 test('assigns an untyped issue and verifies native type before writing and verifying lifecycle fields', async () => {
   const { result, operations, issueType, values } = await runUntypedReadbackFixture();
