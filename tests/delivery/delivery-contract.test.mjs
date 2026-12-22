@@ -105,6 +105,12 @@ test('delivery tooling uses pnpm and portable ESM entry points', async () => {
   assert.ok(architectureReview.includes('validate-conformance-request.mjs'));
   assert.ok(architectureReview.includes('run: pnpm architecture:check\n        working-directory: architecture'));
   assert.ok(!architectureReview.includes('secrets: inherit'));
+  const architectureWorkflow = parseRepositoryYaml(architectureReview, 'architecture review workflow');
+  const architectureJob = architectureWorkflow.jobs['architecture-contract'];
+  assert.equal(architectureJob.env.pnpm_config_pm_on_fail, 'ignore');
+  const verifyArchitectureManager = architectureJob.steps.find(step => step.name === 'Verify the pinned Architecture package manager');
+  assert.equal(verifyArchitectureManager['working-directory'], 'architecture');
+  assert.match(verifyArchitectureManager.run, /test "\$\(pnpm --version\)" = "\$expected"/);
   const invocation = parseRepositoryYaml(await text('.github/workflows/agent-invocation.yml'), 'agent invocation workflow');
   assert.deepEqual(invocation.on.repository_dispatch.types, ['agent_invocation']);
   assert.equal(invocation.jobs.intake.uses, './.github/workflows/issue-intake.yml');
