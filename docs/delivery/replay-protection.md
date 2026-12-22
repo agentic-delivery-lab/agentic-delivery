@@ -519,3 +519,21 @@ a database lock. Changed rows are retained. The workflow never resets attempts
 or requests webhook redelivery. A preview with no eligible rows needs no apply.
 Do not use cleanup to assert delivery completion. Rollback retains the audit
 table and guard until all controller revisions are compatible.
+
+The owner can apply fixed migrations 0014 and 0015 through the
+`controller-receipt-retirement` workflow on the exact reviewed main commit.
+The workflow binds the database to the previously inspected target and verifies
+the guard and progress table after the transaction. If the outcome is uncertain,
+inspect the database before retrying.
+
+After migration, the scheduled workflow checks up to three batches of twenty
+expired, unlinked, unleased receipts per run. It independently checks each
+source on GitHub, retires only exact snapshots of closed sources and preserves
+all other rows. It records progress so retained rows do not block later
+batches. A manual owner run can use the same bounded cleanup immediately.
+The schedule does not change issues, replay webhooks or delete audit records.
+
+The scheduled cleanup also requires a fresh proof that the production Vercel
+function and the workflow hold the same connection string. A nonce and
+purpose-separated HMACs prove this without transmitting or logging the
+connection. A missing deployment or mismatched connection stops cleanup.

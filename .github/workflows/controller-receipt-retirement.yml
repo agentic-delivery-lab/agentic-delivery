@@ -1,0 +1,63 @@
+name: controller-receipt-retirement
+
+on:
+  schedule:
+    - cron: '15 1 * * *'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Fixed owner-authorized operation
+        type: choice
+        options: [cleanup, migrate]
+        required: true
+      reviewed_commit:
+        description: Exact reviewed main commit
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: controller-receipt-retirement
+  cancel-in-progress: false
+
+jobs:
+  retirement:
+    if: >-
+      github.repository_id == '1358455028' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && github.actor_id == '14937399' &&
+      inputs.reviewed_commit == github.sha))
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - name: Check out the exact main commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up the pinned runtime
+        uses: pnpm/setup@84cb39b217b10273981911c288cd62326dc7c6d2 # v2
+        with:
+          runtime: node@24
+          install: false
+      - name: Install frozen dependencies without scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+      - name: Apply the fixed receipt retirement migrations
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'migrate'
+        env:
+          AGENTIC_DELIVERY_REPLAY_DATABASE_URL: ${{ secrets.AGENTIC_DELIVERY_REPLAY_DATABASE_URL }}
+          RETIREMENT_ACTION: migrate
+          REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
+        run: node scripts/migrate-receipt-retirement.mjs
+      - name: Retire bounded verified closed-source receipts
+        if: github.event_name == 'schedule' || inputs.action == 'cleanup'
+        env:
+          AGENTIC_DELIVERY_REPLAY_DATABASE_URL: ${{ secrets.AGENTIC_DELIVERY_REPLAY_DATABASE_URL }}
+          CODEX_DELIVERY_APP_ID: ${{ vars.CODEX_DELIVERY_APP_ID }}
+          CODEX_DELIVERY_APP_INSTALLATION_ID: ${{ vars.CODEX_DELIVERY_APP_INSTALLATION_ID }}
+          CODEX_DELIVERY_APP_PRIVATE_KEY: ${{ secrets.CODEX_DELIVERY_APP_PRIVATE_KEY }}
+          RETIREMENT_ACTION: cleanup
+          REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
+        run: node scripts/run-receipt-retirement.mjs
