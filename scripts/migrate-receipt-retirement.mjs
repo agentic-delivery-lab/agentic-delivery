@@ -14,7 +14,7 @@ const files = [
 export async function receiptRetirementStatements() {
   const statements = [];
   for (const [file, digest] of files) {
-    const source = await readFile(new URL(`../api/github/migrations/${file}`, import.meta.url), 'utf8');
+    const source = (await readFile(new URL(`../api/github/migrations/${file}`, import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
     if (hash(source) !== digest) throw new Error('Migration source differs from the reviewed digest.');
     // These fixed files have dollar-quoted function bodies.
     statements.push(...source.trim().split(/(?<=;)\s*(?=CREATE OR REPLACE FUNCTION|DROP TRIGGER|CREATE TRIGGER|-- Only the reviewed operator path|REVOKE ALL)/));
