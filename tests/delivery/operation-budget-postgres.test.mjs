@@ -501,7 +501,7 @@ test('real PostgreSQL account execution owner recovery settles an interrupted se
   {released:true,operationId:scope.operationId,reconciled:true});
 });
 
-for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-and-recreate'].entries()) {
+for (const [offset, recovery] of ['expired-receipt', 'bounded-cleanup'].entries()) {
   test(`real PostgreSQL operation allowance survives ${recovery} with a new fence`, {skip:!enabled}, async () => {
     await migrateBudgetFixture();
     const scope = {operationId:randomUUID(),repositoryId:'101',issue:7100+offset,
@@ -557,11 +557,15 @@ for (const [offset, recovery] of ['refresh-expired-receipt', 'garbage-collect-an
     assert.equal((await store.reserve(scope,'model',key('expired-retention'),oldFence)).allowed,false);
     await assert.rejects(store.initialize(scope,zero,oldFence),/readmission/);
     await assert.rejects(store.observeForRecovery(recoveryScope,oldFence),/readmission/);
-    if (recovery === 'garbage-collect-and-recreate') {
-      // Exercise the real bounded controller-receipt garbage collector, not a test DELETE.
+    await assert.rejects(receipts.ensureControllerReceipt(replayKey), /durable replay database operation failed/);
+    if (recovery === 'bounded-cleanup') {
+      // The real collector must preserve an unresolved receipt, even after expiry.
       await receipts.ensureControllerReceipt(`budget-retention-trigger:${randomUUID()}`);
-      assert.equal(await receipts.controllerReceipt(replayKey),null);
+      assert.equal((await receipts.controllerReceipt(replayKey)).status,'running');
     }
+    // Simulate external loss in this disposable database to verify that the
+    // independent budget still prevents replenishment after receipt recreation.
+    await databaseQuery('DELETE FROM public.webhook_controller_receipts WHERE replay_key=$1',[replayKey]);
     const nextFence = {...oldFence,leaseToken:'321:2',workflowRunAttempt:2};
     await admitFence(nextFence);
     const nextReceipt = await receipts.controllerReceipt(replayKey);
