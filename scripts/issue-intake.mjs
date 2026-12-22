@@ -354,6 +354,14 @@ export async function classifyAndRoute({
     await writeOutputs(result, env);
     return result;
   }
+  const isVerifiedGeneratedChild = async () => {
+    const marker = /^<!-- codex-lineage:v1 parent=([1-9][0-9]*) key=[a-z0-9]+(?:-[a-z0-9]+)* -->/.exec(String(issue.body ?? ''));
+    if (!graphql || !marker || issue.user?.login !== AGENT_BOT_LOGIN
+      || !issue.parent?.id || String(issue.parent.number) !== marker[1]) return false;
+    const parent = await readTrustedControlPlane(marker[1]);
+    return parent.id === issue.parent.id && parent.state === 'open'
+      && effectiveConfig.issue_types.some(type => type.native_name === parent.issueType?.name);
+  };
   const parentNumber = !issueComment && ['closed', 'reopened'].includes(event?.action)
     ? issue.parent?.number : null;
   if (parentNumber) {
@@ -364,7 +372,8 @@ export async function classifyAndRoute({
     const parentMetadata = classifyIssue({ issue: parent, config: effectiveConfig, eventKind: 'child-event', available });
     const actor = env.GITHUB_TRIGGERING_ACTOR || env.GITHUB_ACTOR;
     let actorAllowed = false;
-    if (typeof actor === 'string' && ['github-actions[bot]', AGENT_BOT_LOGIN].includes(actor)) actorAllowed = true;
+    if (actor === AGENT_BOT_LOGIN) actorAllowed = await isVerifiedGeneratedChild();
+    else if (actor === 'github-actions[bot]') actorAllowed = true;
     else if (actor) {
       try { actorAllowed = ['admin', 'maintain', 'write'].includes((await api(`/collaborators/${encodeURIComponent(actor)}/permission`)).permission); }
       catch (error) { if (error.status !== 404) throw error; }
@@ -392,7 +401,8 @@ export async function classifyAndRoute({
   const actor = issueComment ? event.comment.user.login : env.GITHUB_TRIGGERING_ACTOR || env.GITHUB_ACTOR;
   let permission = 'none';
   if (allowlistedInvocationBot || (!issueComment && env.GITHUB_EVENT_NAME === 'issues'
-    && env.GITHUB_ACTOR === AGENT_BOT_LOGIN && env.GITHUB_TRIGGERING_ACTOR === AGENT_BOT_LOGIN)) permission = 'write';
+    && event?.action === 'typed' && env.GITHUB_ACTOR === AGENT_BOT_LOGIN
+    && env.GITHUB_TRIGGERING_ACTOR === AGENT_BOT_LOGIN && await isVerifiedGeneratedChild())) permission = 'write';
   else if (actor) {
     try { permission = (await api(`/collaborators/${encodeURIComponent(actor)}/permission`)).permission; }
     catch (error) { if (error.status !== 404) throw error; }

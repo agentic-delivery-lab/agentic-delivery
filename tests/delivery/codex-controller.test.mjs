@@ -40,12 +40,12 @@ test('links a child before assigning its native type and verifies the result', a
   await assert.rejects(prepareLinkedChild({ ...options, readControlPlane: async () => ({ issueType: null }), assignType: async () => {} }), /could not be confirmed/);
 });
 
-test('a previously typed child gets an intake event after its native link', async () => {
+test('a previously typed child is never rewritten or linked without verified lineage', async () => {
   const child = { id: 12, number: 8 };
   let linked = false;
   let body = 'Child goal';
   const actions = [];
-  await prepareLinkedChild({ parent: 7, child, nativeType: { id: 'IT_task' }, body, actionId: 'link:8',
+  const options = { parent: 7, child, nativeType: { id: 'IT_task' }, actionId: 'link:8',
     readControlPlane: async () => ({ issueType: { id: 'IT_task' } }),
     assignType: async () => { throw new Error('Must not replace the type'); },
     publishApi: async (route, method, data) => {
@@ -56,9 +56,12 @@ test('a previously typed child gets an intake event after its native link', asyn
       if (method === 'PATCH') { assert.equal(linked, true); body = data.body; actions.push('edit'); }
       return { body };
     },
-  });
-  assert.deepEqual(actions, ['link', 'edit']);
-  assert.match(body, /codex-native-link:v1/);
+  };
+  await assert.rejects(prepareLinkedChild(options), /no verified native parent/);
+  assert.deepEqual(actions, []);
+  await prepareLinkedChild({ ...options, readControlPlane: async () => ({ issueType: { id: 'IT_task' }, parent: { number: 7 } }) });
+  assert.deepEqual(actions, ['link']);
+  assert.equal(body, 'Child goal');
 });
 
 test('coordination uses the complete native hierarchy and requires accepted completion', async () => {

@@ -824,14 +824,30 @@ test('a generated child waits for its native parent before any classification wr
   assert.deepEqual(operations, ['read']);
 });
 
-test('only the configured automation actor can classify an issue without collaborator access', async () => {
-  const options = { actor: 'agentic-delivery-lab-invoker-7f3a[bot]', permission: 'none' };
-  const allowed = await runUntypedReadbackFixture(null, 'task', 'plan', 'ready-for-plan', options);
-  assert.equal(allowed.result.route, 'plan');
-  assert.ok(!allowed.calls.some((call) => call.route.startsWith('/collaborators/')));
-  const denied = await runUntypedReadbackFixture(null, 'task', 'plan', 'ready-for-plan', { ...options, triggeringActor: 'other[bot]' });
-  assert.equal(denied.result.route, 'hold');
-  assert.deepEqual(denied.operations, ['read']);
+test('only a typed, bot-created and natively linked child can use the automation exception', async () => {
+  const bot = 'agentic-delivery-lab-invoker-7f3a[bot]';
+  const fields = ['lifecycle_stage', 'readiness'].map(key => ({ id: config.fields[key].id, name: config.fields[key].name,
+    dataType: 'SINGLE_SELECT', options: config.fields[key].options.map(({ id, name }) => ({ id, name })) }));
+  const types = config.issue_types.map(type => ({ id: `IT_${type.id}`, name: type.native_name, isEnabled: true, pinnedFields: fields }));
+  for (const scenario of [{}, { author: 'someone' }, { parentId: 'other' }, { action: 'opened' }, { actor: 'other[bot]' }]) {
+    let routed = false;
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/issues/142')) return Response.json({ number: 142, state: 'open', user: { login: scenario.author ?? bot },
+        body: '<!-- codex-lineage:v1 parent=17 key=task -->\nChild work.', labels: [] });
+      if (url.includes('/comments')) return Response.json([]);
+      if (url.includes('/collaborators/')) return Response.json({}, { status: 404 });
+      throw new Error(`Unexpected request ${url}`);
+    };
+    const controlPlaneReader = async ({ issueNumber }) => ({ organizationIssueFields: fields, organizationPinnedIssueFields: fields,
+      organizationIssueTypes: types, ...(Number(issueNumber) === 142
+        ? { id: 'I_142', state: 'open', issueType: { name: 'Task' }, parent: { number: 17, id: scenario.parentId ?? 'I_17' } }
+        : { id: 'I_17', state: 'open', issueType: { name: 'Feature' } }) });
+    await classifyAndRoute({ env: { GITHUB_REPOSITORY: 'owner/repo', SOURCE_ISSUE: '142', GH_TOKEN: 'token',
+      GITHUB_ACTOR: bot, GITHUB_TRIGGERING_ACTOR: scenario.actor ?? bot, GITHUB_EVENT_NAME: 'issues' },
+      event: { action: scenario.action ?? 'typed', issue: { number: 142 } }, fetchImpl, graphqlImpl: async () => ({}),
+      controlPlaneReader, config, reasonRoute: async () => { routed = true; throw new Error('test stops routing'); } });
+    assert.equal(routed, Object.keys(scenario).length === 0, JSON.stringify(scenario));
+  }
 });
 
 test('assigns an untyped issue and verifies native type before writing and verifying lifecycle fields', async () => {

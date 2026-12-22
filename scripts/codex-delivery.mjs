@@ -72,26 +72,18 @@ export async function ensureChildIssueLinked({ publishApi, parent, child, action
   if (!(await isLinked())) throw new Error(`Link for child #${child.number} to parent #${parent} is unconfirmed.`);
 }
 
-const LINKED_CHILD_MARKER = '\n\n<!-- codex-native-link:v1 -->';
-
-export async function prepareLinkedChild({ publishApi, readControlPlane, assignType, parent, child, nativeType, actionId, body }) {
+export async function prepareLinkedChild({ publishApi, readControlPlane, assignType, parent, child, nativeType, actionId }) {
   if (!nativeType?.id || !Number.isSafeInteger(child?.number)) throw new Error('The child issue or native type is unavailable.');
   const control = await readControlPlane(child.number);
   if (control.parent && String(control.parent.number) !== String(parent)) throw new Error(`Child #${child.number} belongs to another parent.`);
   if (control.issueType && control.issueType.id !== nativeType.id) throw new Error(`Child #${child.number} has an unexpected native type.`);
+  if (control.issueType && !control.parent) throw new Error(`Typed child #${child.number} has no verified native parent; reconcile it before continuing.`);
   // The type event must occur after the native link is visible to intake.
   await ensureChildIssueLinked({ publishApi, parent, child, actionId });
   if (!control.issueType) {
     await assignType(control, nativeType);
     const observed = await readControlPlane(child.number);
     if (observed.issueType?.id !== nativeType.id) throw new Error(`Native type for child #${child.number} could not be confirmed.`);
-  } else if (typeof body === 'string' && !body.endsWith(LINKED_CHILD_MARKER)) {
-    // A previously typed orphan has no future type event. An edit after the
-    // verified link gives intake a new event without removing its type.
-    const linkedBody = body.endsWith(LINKED_CHILD_MARKER) ? body : body + LINKED_CHILD_MARKER;
-    await publishApi(`/issues/${child.number}`, 'PATCH', { body: linkedBody }, `${actionId}:notify`);
-    const observed = await publishApi(`/issues/${child.number}`);
-    if (observed.body !== linkedBody) throw new Error(`Child #${child.number} intake notification could not be confirmed.`);
   }
 }
 
@@ -1561,7 +1553,7 @@ legacy owner-only rule in the base instruction file.`;
             if (!scanned) throw new Error('Existing child issue search exceeds the supported page limit.');
             const matches = existing.filter((candidate) => typeof candidate.body === 'string' && candidate.body.startsWith(marker));
             if (matches.length > 1 || (matches.length && (matches[0].user?.login !== AGENT_BOT_LOGIN
-              || ![body, body + LINKED_CHILD_MARKER].includes(matches[0].body)))) {
+              || matches[0].body !== body))) {
               throw new Error('The saved child issue identity or scope requires reconciliation.');
             }
             const match = matches[0];
