@@ -95,6 +95,15 @@ test('Harness bundles only PR-cited external ADRs from the validated immutable A
   await writeFile(path.join(fixture, 'decisions/0023-unrelated.md'), '# ADR-0023\n\nDo not include this record.\n');
   const longDecision = '# ADR-0018\n' + 'x'.repeat(34_000);
   await writeFile(path.join(fixture, 'decisions/0018-large-decision.md'), longDecision);
+  const { createHash } = await import('node:crypto');
+  const broadReferences = [];
+  for (let number = 30; number < 42; number++) {
+    const digits = String(number).padStart(4, '0');
+    const source = `# ADR-${digits}\n${'x'.repeat(13_000)}`;
+    const canonicalPath = `decisions/${digits}-decision.md`;
+    await writeFile(path.join(fixture, canonicalPath), source);
+    broadReferences.push({ id: `ADR-${digits}`, canonicalPath, sha256: createHash('sha256').update(source).digest('hex') });
+  }
   await git('add', 'decisions');
   await git('commit', '--quiet', '-m', 'authority fixture');
   const { stdout } = await git('rev-parse', 'HEAD');
@@ -129,6 +138,15 @@ test('Harness bundles only PR-cited external ADRs from the validated immutable A
   }));
   assert.equal(longEvidence.records[0].content, longDecision);
   assert.deepEqual(longEvidence.unavailable, []);
+
+  const broadEvidence = JSON.parse(await pinnedArchitectureDecisionEvidence({
+    architectureRoot: fixture,
+    architecturePin: { ...architecturePin, decisionIds: broadReferences.map(record => record.id) },
+    decisionIds: broadReferences.map(record => record.id),
+    referenceIndex: { architecture: architecturePin, records: broadReferences },
+  }));
+  assert.equal(broadEvidence.records.length, broadReferences.length);
+  assert.deepEqual(broadEvidence.unavailable, []);
 
   const missing = JSON.parse(await pinnedArchitectureDecisionEvidence({
     architectureRoot: fixture,
