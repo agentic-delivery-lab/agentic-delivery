@@ -9,10 +9,10 @@ import { promisify } from 'node:util';
 
 // Reviewed official Linux package, including its sandbox and search helpers.
 export const RELEASE = Object.freeze({
-  version: '0.179.0',
-  url: 'https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-package-x86_64-unknown-linux-musl.tar.gz',
-  sha256: '415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf',
-  packageTreeSha256: '6eadb8636debd5b84d0d380dab3d563b76740bdd4dbd38fdb925cd8432476521',
+  version: '0.180.0',
+  url: 'https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-package-x86_64-unknown-linux-musl.tar.gz',
+  sha256: '2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2',
+  packageTreeSha256: '73ff99262de1f1a603a03424210a2010186788dc63b3b154a5ce627d83576180',
 });
 
 export function verifyArchive(bytes, expected = RELEASE.sha256) {

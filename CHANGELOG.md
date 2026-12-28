@@ -309,6 +309,8 @@ they do not authorize migration, alter that issue's scope, or close it.
 
 ### Changed
 
+- Update the pinned Codex CLI from 0.179.0 to 0.180.0 after verifying the official release asset digest; the pull request waits for no-generation runner capability checks before semantic review.
+
 - Update the pinned Codex CLI from 0.169.0 to 0.179.0 after verifying the official release asset digest; the pull request waits for no-generation runner capability checks before semantic review.
 
 - Update the pinned Codex CLI from 0.167.0 to 0.169.0 after verifying the official release asset digest; the pull request waits for no-generation runner capability checks before semantic review.
